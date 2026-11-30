@@ -22,11 +22,13 @@ For AMI there is no script, so side and person come from who spoke when.
 Only Python's standard library is needed, plus ffmpeg for AMI.
 """
 import argparse
+import http.client
 import json
 import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from itertools import permutations
@@ -198,12 +200,24 @@ def run(binary, args):
     return out.stdout, time.time() - started
 
 
-def fetch(url, target):
+def fetch(url, target, waits=(10, 20, 40, 60, 120, 120, 180)):
+    """Downloads `url` once. The AMI server answers 503 now and then, so a
+    server error or a dropped connection is tried again after each of `waits`."""
     if not target.exists():
-        print(f"  downloading {url.rsplit('/', 1)[-1]}", file=sys.stderr)
         target.parent.mkdir(parents=True, exist_ok=True)
-        urllib.request.urlretrieve(url, target.with_suffix(".part"))
-        target.with_suffix(".part").rename(target)
+        part = target.with_suffix(".part")
+        for wait in (*waits, None):
+            print(f"  downloading {url.rsplit('/', 1)[-1]}", file=sys.stderr)
+            try:
+                urllib.request.urlretrieve(url, part)
+                break
+            except (OSError, http.client.HTTPException) as e:
+                refused = isinstance(e, urllib.error.HTTPError) and e.code < 500
+                if refused or wait is None:
+                    raise
+                print(f"  {e}, again in {wait} s", file=sys.stderr)
+                time.sleep(wait)
+        part.rename(target)
     return target
 
 
