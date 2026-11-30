@@ -246,6 +246,83 @@ pub fn export_tracks(mic_raw: &Path, system_raw: &Path, meeting_dir: &Path) -> b
         })
 }
 
+/// Where a recording saved as separate files keeps each microphone on its own.
+pub const MICS_DIR: &str = "mics";
+
+/// The microphones saved on their own in `meeting_dir`, in recording order.
+pub fn mic_files(meeting_dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(meeting_dir.join(MICS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "flac"))
+        .collect();
+    // By number, so a tenth microphone comes after the ninth.
+    files.sort_by_key(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let n: u32 = name
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(u32::MAX);
+        (n, name.into_owned())
+    });
+    files
+}
+
+/// What a microphone saved by `export_mics` is called, from its file name:
+/// "1 Rode Podcaster.flac" is "Rode Podcaster", and "2.flac" "Microphone 2".
+pub fn mic_name(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    match stem.split_once(' ') {
+        Some((_, name)) if !name.trim().is_empty() => name.trim().to_owned(),
+        _ => format!("Microphone {stem}"),
+    }
+}
+
+/// The file the `n`th microphone (from 1) is saved as: its number and its
+/// name, so they sort in recording order and say which microphone they are.
+pub fn mic_file_name(n: usize, label: &str) -> String {
+    let words: Vec<&str> = label
+        .split(|c: char| c == '/' || c.is_control() || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let name: String = words.join(" ").chars().take(80).collect();
+    if name.is_empty() {
+        format!("{n}.flac")
+    } else {
+        format!("{n} {name}.flac")
+    }
+}
+
+/// Writes each microphone's own raw track into `out/mics` as FLAC, named after
+/// the microphone (`labels`, in the same order). Lossless and not levelled:
+/// these are the tracks to edit with. True when every file was written, and
+/// when there were none to write.
+pub fn export_mics(tracks: &[PathBuf], labels: &[String], out: &Path) -> bool {
+    if tracks.is_empty() {
+        return true;
+    }
+    let dir = out.join(MICS_DIR);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let (rate, channels) = (RATE.to_string(), CHANNELS.to_string());
+    tracks.iter().enumerate().all(|(i, raw)| {
+        let name = mic_file_name(i + 1, labels.get(i).map_or("", String::as_str));
+        Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "s16le", "-ar", &rate])
+            .args(["-ac", &channels, "-i"])
+            .arg(raw)
+            .args(["-c:a", "flac"])
+            .arg(dir.join(name))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
@@ -302,6 +379,41 @@ mod tests {
             (loud - quiet).abs() < 1.5,
             "mic {loud} dB, computer {quiet} dB"
         );
+    }
+
+    #[test]
+    fn each_microphone_is_saved_losslessly_under_its_name() {
+        let dir = std::env::temp_dir().join(format!("omr-mics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("1.raw"), dir.join("2.raw"));
+        tone(&first, 0.3, 1);
+        tone(&second, 0.05, 1);
+        let labels = vec!["Rode  Podcaster/Mono".to_owned(), String::new()];
+        assert!(export_mics(&[first.clone(), second], &labels, &dir));
+        let saved = dir.join(MICS_DIR).join("1 Rode Podcaster Mono.flac");
+        assert!(dir.join(MICS_DIR).join("2.flac").is_file());
+        let found = mic_files(&dir);
+        assert_eq!(
+            found,
+            vec![saved.clone(), dir.join(MICS_DIR).join("2.flac")]
+        );
+        assert_eq!(mic_name(&found[0]), "Rode Podcaster Mono");
+        assert_eq!(mic_name(&found[1]), "Microphone 2");
+        let decoded = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&saved)
+            .args(["-f", "s16le", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let original = std::fs::read(&first).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            decoded == original,
+            "the saved track is not the recorded one"
+        );
+        assert!(export_mics(&[], &[], Path::new("/nonexistent")));
     }
 
     #[test]

@@ -23,9 +23,14 @@ use gtk::{gio, glib};
 
 use crate::export;
 
+use crate::theme::{MIC_COLORS, Rgb};
+
 const BINS: usize = 1000;
-const MIC_COLOR: (f64, f64, f64) = (0.21, 0.52, 0.89);
 const SYSTEM_COLOR: (f64, f64, f64) = (0.90, 0.38, 0.0);
+/// The waveform with the microphone above the line and the computer below.
+const WAVE_HEIGHT: i32 = 56;
+/// A lane per input, when each microphone was saved on its own.
+const LANE_HEIGHT: i32 = 30;
 const SELECTION_COLOR: (f64, f64, f64) = (0.3, 0.65, 1.0);
 
 type PositionCallback = Rc<RefCell<Option<Box<dyn Fn(i64)>>>>;
@@ -221,6 +226,68 @@ fn probe_duration_us(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+/// What the waveform shows, with peaks per bin, 0..1.
+enum Waves {
+    /// The microphone above the line and the computer audio below it.
+    Mirrored(Vec<f32>, Vec<f32>),
+    /// A lane each, under its name: every microphone saved on its own, then
+    /// the computer audio.
+    Lanes(Vec<(Lane, Vec<f32>)>),
+}
+
+/// One lane of the waveform: what it is called, its colour, and its file.
+#[derive(Clone, Debug, PartialEq)]
+struct Lane {
+    name: String,
+    color: (&'static str, Rgb),
+    path: PathBuf,
+}
+
+/// The files the waveform of the meeting in `dir` is drawn from.
+#[derive(Debug, PartialEq)]
+enum WaveSources {
+    /// The microphone, and the computer audio when it was kept apart.
+    Mirrored(PathBuf, Option<PathBuf>),
+    Lanes(Vec<Lane>),
+}
+
+/// Each microphone saved on its own gets a lane, with the computer audio
+/// under them. Otherwise the kept tracks share one lane, the microphone above
+/// the line and the computer below, and without them the playable file has it
+/// to itself.
+fn wave_sources(dir: &Path, playable: &[PathBuf]) -> Option<WaveSources> {
+    let (mic, computer) = export::tracks(dir);
+    let mics = export::mic_files(dir);
+    if !mics.is_empty() {
+        let mut lanes: Vec<Lane> = mics
+            .iter()
+            .enumerate()
+            .map(|(i, path)| Lane {
+                name: export::mic_name(path),
+                color: MIC_COLORS[i % MIC_COLORS.len()],
+                path: path.clone(),
+            })
+            .collect();
+        let computer = [computer, dir.join("computer.ogg")]
+            .into_iter()
+            .find(|path| path.is_file());
+        if let Some(path) = computer {
+            lanes.push(Lane {
+                name: "Computer audio".to_owned(),
+                color: ("orange", SYSTEM_COLOR),
+                path,
+            });
+        }
+        return Some(WaveSources::Lanes(lanes));
+    }
+    if mic.is_file() && computer.is_file() {
+        return Some(WaveSources::Mirrored(mic, Some(computer)));
+    }
+    playable
+        .first()
+        .map(|first| WaveSources::Mirrored(first.clone(), None))
+}
+
 #[derive(Default)]
 struct State {
     files: Vec<PathBuf>,
@@ -230,8 +297,8 @@ struct State {
     /// Where playback starts from next, while paused.
     paused_at_us: i64,
     playback: Option<Playback>,
-    /// Peaks per bin for the mic and the computer track, 0..1.
-    peaks: Option<(Vec<f32>, Vec<f32>)>,
+    /// What the waveform shows, once its peaks are read.
+    peaks: Option<Waves>,
     /// Bumped on every load, so a slow waveform for an old meeting is dropped.
     generation: u64,
     /// Chapter starts in ms with their titles, drawn as markers.
@@ -276,7 +343,7 @@ impl Player {
             .css_classes(["circular", "flat"])
             .build();
         let wave = gtk::DrawingArea::builder()
-            .content_height(56)
+            .content_height(WAVE_HEIGHT)
             .hexpand(true)
             .build();
         wave.set_cursor_from_name(Some("pointer"));
@@ -457,28 +524,36 @@ impl Player {
         self.video_box.set_visible(self.state.borrow().video.is_some());
         self.show_still(0);
 
-        // The kept tracks give each side its own lane; without them, one lane.
-        let (mic, computer) = export::tracks(dir);
-        let sources = if mic.is_file() && computer.is_file() {
-            (mic, Some(computer))
-        } else if let Some(first) = playable.first() {
-            (first.clone(), None)
-        } else {
+        let Some(sources) = wave_sources(dir, &playable) else {
             return;
         };
+        self.wave.set_content_height(match &sources {
+            WaveSources::Lanes(lanes) => LANE_HEIGHT * lanes.len().max(1) as i32,
+            WaveSources::Mirrored(..) => WAVE_HEIGHT,
+        });
         let this = self.clone();
         glib::spawn_future_local(async move {
-            let peaks = gio::spawn_blocking(move || {
-                let mic = peaks(&sources.0);
-                let computer = sources.1.as_deref().map(peaks);
-                (mic, computer)
+            let silent = || vec![0.0; BINS];
+            let waves = gio::spawn_blocking(move || match sources {
+                WaveSources::Mirrored(mic, computer) => peaks(&mic).map(|mic| {
+                    let computer = computer.as_deref().and_then(peaks);
+                    Waves::Mirrored(mic, computer.unwrap_or_else(silent))
+                }),
+                WaveSources::Lanes(lanes) => Some(Waves::Lanes(
+                    lanes
+                        .into_iter()
+                        .map(|lane| {
+                            let peaks = peaks(&lane.path).unwrap_or_else(silent);
+                            (lane, peaks)
+                        })
+                        .collect(),
+                )),
             })
             .await;
-            if let Ok((Some(mic), computer)) = peaks {
+            if let Ok(Some(waves)) = waves {
                 let mut state = this.state.borrow_mut();
                 if state.generation == generation {
-                    let computer = computer.flatten().unwrap_or_else(|| vec![0.0; BINS]);
-                    state.peaks = Some((mic, computer));
+                    state.peaks = Some(waves);
                 }
             }
             this.wave.queue_draw();
@@ -528,6 +603,7 @@ impl Player {
         state.chapters.clear();
         state.selection = None;
         self.trim.set_visible(false);
+        self.wave.set_content_height(WAVE_HEIGHT);
         drop(state);
         self.set_playing_icon(false);
         self.wave.queue_draw();
@@ -735,14 +811,23 @@ impl Player {
             let _ = cr.fill();
         }
 
+        // Names, markers and playhead in the text colour, so they show on
+        // light themes too.
+        let ink = self.wave.color();
+        let (ir, ig, ib) = (
+            f64::from(ink.red()),
+            f64::from(ink.green()),
+            f64::from(ink.blue()),
+        );
         match state.peaks.as_ref() {
-            Some((mic, computer)) => {
+            Some(Waves::Mirrored(mic, computer)) => {
+                let (mic_key, mic_fallback) = MIC_COLORS[0];
                 for i in 0..BINS {
                     let x = i as f64 * step;
                     let alpha = if x <= head { 1.0 } else { 0.38 };
                     let up = (f64::from(mic[i]) * (mid - 2.0)).max(0.5);
                     let down = (f64::from(computer[i]) * (mid - 2.0)).max(0.5);
-                    let (r, g, b) = crate::theme::color("blue", MIC_COLOR);
+                    let (r, g, b) = crate::theme::color(mic_key, mic_fallback);
                     cr.set_source_rgba(r, g, b, alpha);
                     cr.rectangle(x, mid - up, bar, up);
                     let _ = cr.fill();
@@ -752,19 +837,54 @@ impl Player {
                     let _ = cr.fill();
                 }
             }
+            Some(Waves::Lanes(lanes)) => {
+                let lane_height = height / lanes.len().max(1) as f64;
+                for (j, (lane, peaks)) in lanes.iter().enumerate() {
+                    let middle = lane_height * (j as f64 + 0.5);
+                    let reach = lane_height / 2.0 - 2.0;
+                    let (r, g, b) = crate::theme::color(lane.color.0, lane.color.1);
+                    for (i, peak) in peaks.iter().enumerate().take(BINS) {
+                        let x = i as f64 * step;
+                        let alpha = if x <= head { 1.0 } else { 0.38 };
+                        let h = (f64::from(*peak) * reach).max(0.5);
+                        cr.set_source_rgba(r, g, b, alpha);
+                        cr.rectangle(x, middle - h, bar, 2.0 * h);
+                        let _ = cr.fill();
+                    }
+                }
+                // The names in the app's own font, on a bit of background so
+                // they stay readable where the wave runs under them.
+                let family = self
+                    .wave
+                    .pango_context()
+                    .font_description()
+                    .and_then(|font| font.family())
+                    .unwrap_or_else(|| "sans-serif".into());
+                cr.select_font_face(
+                    &family,
+                    gtk::cairo::FontSlant::Normal,
+                    gtk::cairo::FontWeight::Bold,
+                );
+                cr.set_font_size(10.0);
+                let behind = if ir + ig + ib > 1.5 { 0.1 } else { 1.0 };
+                let (br, bg, bb) = crate::theme::color("background", (behind, behind, behind));
+                for (j, (lane, _)) in lanes.iter().enumerate() {
+                    let top = lane_height * j as f64;
+                    let wide = cr.text_extents(&lane.name).map_or(0.0, |e| e.x_advance());
+                    cr.set_source_rgba(br, bg, bb, 0.75);
+                    cr.rectangle(2.0, top + 1.0, wide + 8.0, 14.0);
+                    let _ = cr.fill();
+                    cr.set_source_rgba(ir, ig, ib, 0.9);
+                    cr.move_to(6.0, top + 11.5);
+                    let _ = cr.show_text(&lane.name);
+                }
+            }
             None => {
                 cr.set_source_rgba(0.5, 0.5, 0.5, 0.3);
                 cr.rectangle(0.0, mid - 0.5, width, 1.0);
                 let _ = cr.fill();
             }
         }
-        // Markers and playhead in the text colour, so they show on light themes too.
-        let ink = self.wave.color();
-        let (ir, ig, ib) = (
-            f64::from(ink.red()),
-            f64::from(ink.green()),
-            f64::from(ink.blue()),
-        );
         if duration > 0 {
             // Chapter markers: a thin line with a small notch at the top.
             for (ms, _) in &state.chapters {
@@ -852,5 +972,41 @@ mod tests {
         assert_eq!(state.chapters, vec![(1000, "Intro".into())]);
         state.relocate(to, Path::new("/meetings/Final"));
         assert_eq!(state.files[0], Path::new("/meetings/Final/mic.ogg"));
+    }
+
+    #[test]
+    fn every_microphone_saved_on_its_own_gets_a_lane() {
+        let dir = std::env::temp_dir().join(format!("omr-lanes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".tracks")).unwrap();
+        for file in [
+            "mic.ogg",
+            "computer.ogg",
+            ".tracks/mic.ogg",
+            ".tracks/computer.ogg",
+        ] {
+            std::fs::write(dir.join(file), b"").unwrap();
+        }
+        let playable = vec![dir.join("mic.ogg"), dir.join("computer.ogg")];
+        // Without separate microphones: the kept tracks, above and below.
+        assert_eq!(
+            wave_sources(&dir, &playable),
+            Some(WaveSources::Mirrored(
+                dir.join(".tracks/mic.ogg"),
+                Some(dir.join(".tracks/computer.ogg"))
+            ))
+        );
+        std::fs::create_dir(dir.join("mics")).unwrap();
+        for file in ["mics/1 Rode Podcaster.flac", "mics/2 Wireless Mic.flac"] {
+            std::fs::write(dir.join(file), b"").unwrap();
+        }
+        let Some(WaveSources::Lanes(lanes)) = wave_sources(&dir, &playable) else {
+            panic!("no lanes");
+        };
+        let names: Vec<&str> = lanes.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Rode Podcaster", "Wireless Mic", "Computer audio"]);
+        assert_eq!(lanes[1].color, MIC_COLORS[1]);
+        assert_eq!(lanes[2].path, dir.join(".tracks/computer.ogg"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

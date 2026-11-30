@@ -38,7 +38,7 @@ pub fn copy_range(
     };
     let result = (|| {
         let mut count = 0;
-        for file in [
+        let mut files: Vec<String> = [
             "audio.ogg",
             "mic.ogg",
             "computer.ogg",
@@ -46,7 +46,11 @@ pub fn copy_range(
             ".tracks/computer.ogg",
             ".tracks/source.ogg",
             "webcam.mp4",
-        ] {
+        ]
+        .map(String::from)
+        .to_vec();
+        files.extend(mic_files(dir));
+        for file in files.iter().map(String::as_str) {
             let source = dir.join(file);
             if !source.is_file() {
                 continue;
@@ -60,8 +64,11 @@ pub fn copy_range(
             // MP4 input seeking keeps decoder preroll through its edit list.
             if file.ends_with(".mp4") { cmd.args(["-ss", &start]); }
             cmd.arg("-i").arg(&source);
-            if file.ends_with(".ogg") { cmd.args(["-ss", &start]); }
-            cmd.args(["-t", &format!("{:.6}", (until_us - start_us) as f64 / 1_000_000.0), "-c", "copy"]);
+            if file.ends_with(".ogg") || file.ends_with(".flac") { cmd.args(["-ss", &start]); }
+            // FLAC copied as is keeps the length of the whole recording in its
+            // header; encoding it again is lossless and cuts on the sample.
+            let codec = if file.ends_with(".flac") { "flac" } else { "copy" };
+            cmd.args(["-t", &format!("{:.6}", (until_us - start_us) as f64 / 1_000_000.0), "-c", codec]);
             let output = cmd.arg(&target).output().map_err(|e| e.to_string())?;
             if !output.status.success() {
                 // A toast has room for one line, and ffmpeg ends on the reason.
@@ -101,6 +108,15 @@ pub fn copy_range(
         let _ = std::fs::remove_dir_all(&out);
     }
     result
+}
+
+/// Each microphone saved on its own (`mics/1 Name.flac`, ...), relative to `dir`.
+fn mic_files(dir: &Path) -> Vec<String> {
+    crate::export::mic_files(dir)
+        .iter()
+        .filter_map(|path| path.strip_prefix(dir).ok())
+        .filter_map(|path| path.to_str().map(str::to_owned))
+        .collect()
 }
 
 /// A time in the copy. Whole seconds, as the transcript writes its lines, so a
@@ -208,7 +224,12 @@ mod tests {
             assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*(200*t+100*t*t)):s=48000:d=4", "-c:a", "libopus"]).arg(dir.join(file)).status().unwrap().success());
         }
         assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=20:duration=4", "-c:v", "libx264", "-g", "80"]).arg(dir.join("webcam.mp4")).status().unwrap().success());
+        std::fs::create_dir(dir.join("mics")).unwrap();
+        assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*300*t):s=48000:d=4", "-c:a", "flac"]).arg(dir.join("mics/1 Desk.flac")).status().unwrap().success());
         let out = copy_range(&dir, 1_350_000, 2_350_000, "Original (selected)", &root.join("Copy")).unwrap();
+        let mic_secs = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(out.join("mics/1 Desk.flac")).output().unwrap();
+        let mic_secs: f64 = String::from_utf8_lossy(&mic_secs.stdout).trim().parse().unwrap();
+        assert!((mic_secs - 1.0).abs() < 0.1, "each microphone is cut too: {mic_secs} s");
         assert_eq!(out, root.join("Copy"));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         let again = copy_range(&dir, 1_350_000, 2_350_000, "Original (selected)", &root.join("Copy")).unwrap();
