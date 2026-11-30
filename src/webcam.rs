@@ -421,6 +421,15 @@ fn padded_filter(parts: &[(PathBuf, f64, f64)], total: f64) -> String {
     steps.join(";")
 }
 
+/// Stops the parts still being written, for a recording thrown away: nothing
+/// is kept, so they need not finish. Blocking.
+pub fn discard(plan: Plan) {
+    for mut child in plan.closing {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Waits for the last parts to close and makes `webcam.mp4` in `out`, as long
 /// as the audio. Blocking. False when the camera recorded nothing.
 pub fn export(staging: &Path, out: &Path, plan: Plan) -> bool {
@@ -469,6 +478,15 @@ pub fn export(staging: &Path, out: &Path, plan: Plan) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discarded_recording_stops_the_parts_still_closing() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let process = PathBuf::from(format!("/proc/{}", child.id()));
+        assert!(process.exists());
+        discard(Plan { closing: vec![child], parts: Vec::new(), total: 0.0 });
+        assert!(!process.exists());
+    }
 
     #[test]
     fn the_toggle_records_a_real_camera() {

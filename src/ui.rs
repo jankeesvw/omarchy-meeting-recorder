@@ -390,10 +390,9 @@ struct Recorder {
     status_label: gtk::Label,
     button: gtk::Button,
     copy_button: gtk::Button,
-    /// Your own scripts from config.toml, hidden when there are none.
+    /// Copy path to clipboard, then your own scripts from config.toml, or how
+    /// to add them when there are none.
     actions_button: gtk::MenuButton,
-    /// In its place when there are none: opens the page on how to add them.
-    add_actions_button: gtk::Button,
     again_button: gtk::Button,
     done_title_row: adw::EntryRow,
     done_group: adw::PreferencesGroup,
@@ -461,6 +460,8 @@ struct Recorder {
     paused_secs: Cell<i64>,
     pause_began: Cell<i64>,
     pause_button: gtk::Button,
+    /// Shown while paused: throws the recording away, after asking.
+    discard_button: gtk::Button,
     import_button: gtk::Button,
     model_banner: adw::Banner,
     model_downloading: Cell<bool>,
@@ -674,10 +675,18 @@ impl Recorder {
             .css_classes(["pill"])
             .visible(false)
             .build();
+        // While paused: throw the recording away and start over.
+        let discard_button = gtk::Button::builder()
+            .label("Discard…")
+            .tooltip_text("Throw this recording away")
+            .css_classes(["pill"])
+            .visible(false)
+            .build();
         let buttons = gtk::Box::builder()
             .spacing(10)
             .halign(gtk::Align::Center)
             .build();
+        buttons.append(&discard_button);
         buttons.append(&pause_button);
         buttons.append(&button);
         content.append(&buttons);
@@ -699,7 +708,7 @@ impl Recorder {
             .build();
         let done_header = gtk::Box::builder().spacing(12).build();
         let done_icon = gtk::Image::builder()
-            .icon_name("object-select-symbolic")
+            .icon_name("dialog-warning-symbolic")
             .pixel_size(20)
             .css_classes(["done-icon"])
             .valign(gtk::Align::Center)
@@ -779,16 +788,8 @@ impl Recorder {
             .label("Actions")
             .always_show_arrow(true)
             .css_classes(["pill"])
-            .visible(false)
             .build();
         left.append(&actions_button);
-        let add_actions_button = gtk::Button::builder()
-            .label("Add actions…")
-            .tooltip_text("How to run your own scripts on a meeting")
-            .css_classes(["pill"])
-            .visible(false)
-            .build();
-        left.append(&add_actions_button);
 
         let actions = gtk::Box::builder().spacing(8).homogeneous(true).build();
         let open_button = gtk::Button::builder()
@@ -996,6 +997,10 @@ impl Recorder {
         window.add_action(&find_action);
         let run_action = gio::SimpleAction::new("run-action", Some(glib::VariantTy::INT32));
         window.add_action(&run_action);
+        let copy_path_action = gio::SimpleAction::new("copy-path", None);
+        window.add_action(&copy_path_action);
+        let add_actions_action = gio::SimpleAction::new("add-actions", None);
+        window.add_action(&add_actions_action);
 
         let recorder = Rc::new(Recorder {
             window,
@@ -1035,7 +1040,6 @@ impl Recorder {
             button,
             copy_button,
             actions_button,
-            add_actions_button,
             again_button,
             done_title_row,
             done_group,
@@ -1083,6 +1087,7 @@ impl Recorder {
             paused_secs: Cell::new(0),
             pause_began: Cell::new(0),
             pause_button,
+            discard_button,
             import_button,
             model_banner,
             model_downloading: Cell::new(false),
@@ -1554,6 +1559,12 @@ impl Recorder {
                 r.toggle_pause();
             }
         });
+        let weak = Rc::downgrade(self);
+        self.discard_button.connect_clicked(move |_| {
+            if let Some(r) = weak.upgrade() {
+                r.confirm_discard();
+            }
+        });
 
         let weak = Rc::downgrade(self);
         self.compact_action.connect_activate(move |_, _| {
@@ -1770,12 +1781,31 @@ impl Recorder {
                 r.refresh_actions();
             }
         });
-        self.add_actions_button.connect_clicked(|_| {
-            let _ = gio::AppInfo::launch_default_for_uri(
-                crate::actions::DOCS,
-                None::<&gio::AppLaunchContext>,
-            );
-        });
+        if let Some(action) = self.window.lookup_action("add-actions") {
+            action
+                .downcast::<gio::SimpleAction>()
+                .expect("add-actions is a SimpleAction")
+                .connect_activate(|_, _| {
+                    let _ = gio::AppInfo::launch_default_for_uri(
+                        crate::actions::DOCS,
+                        None::<&gio::AppLaunchContext>,
+                    );
+                });
+        }
+        if let Some(action) = self.window.lookup_action("copy-path") {
+            let weak = Rc::downgrade(self);
+            action
+                .downcast::<gio::SimpleAction>()
+                .expect("copy-path is a SimpleAction")
+                .connect_activate(move |_, _| {
+                    let Some(r) = weak.upgrade() else { return };
+                    let Some(dir) = r.result_dir.borrow().clone() else {
+                        return;
+                    };
+                    r.window.clipboard().set_text(&dir.to_string_lossy());
+                    r.toast("Path copied to clipboard");
+                });
+        }
         if let Some(action) = self.window.lookup_action("run-action") {
             let weak = Rc::downgrade(self);
             action
@@ -1927,21 +1957,28 @@ impl Recorder {
         });
     }
 
-    /// The Actions menu from config.toml, and the button only when there are any.
+    /// The Actions menu: copying the meeting folder's path, then your own
+    /// actions from config.toml, or how to add them when there are none.
     fn refresh_actions(&self) {
         let actions = crate::actions::load();
         let menu = gio::Menu::new();
+        let meeting = gio::Menu::new();
+        meeting.append(Some("Copy path to clipboard"), Some("win.copy-path"));
+        menu.append_section(None, &meeting);
+        let yours = gio::Menu::new();
         for (index, action) in actions.iter().enumerate() {
             let item = gio::MenuItem::new(Some(&action.name), None);
             item.set_action_and_target_value(
                 Some("win.run-action"),
                 Some(&(index as i32).to_variant()),
             );
-            menu.append_item(&item);
+            yours.append_item(&item);
         }
+        if actions.is_empty() {
+            yours.append(Some("Add actions…"), Some("win.add-actions"));
+        }
+        menu.append_section(None, &yours);
         self.actions_button.set_menu_model(Some(&menu));
-        self.actions_button.set_visible(!actions.is_empty());
-        self.add_actions_button.set_visible(actions.is_empty());
     }
 
     /// Runs one of your actions on this meeting from the menu.
@@ -2277,6 +2314,8 @@ impl Recorder {
         self.button.remove_css_class("suggested-action");
         self.button.remove_css_class("destructive-action");
         self.pause_button.set_visible(recording);
+        let discard = recording && self.paused.get() && !self.starting.get();
+        self.show_discard(discard);
         self.import_button.set_visible(state == State::Idle);
         self.pause_button
             .set_label(if self.paused.get() { "Resume" } else { "Pause" });
@@ -2452,6 +2491,8 @@ impl Recorder {
         // Resuming: with the camera on, the audio waits for its first frame again.
         self.webcam.resume();
         self.starting.set(true);
+        // Not to be thrown away while it comes back.
+        self.show_discard(false);
         let this = self.clone();
         glib::spawn_future_local(async move {
             this.webcam.first_frame(Duration::from_secs(3)).await;
@@ -3295,18 +3336,22 @@ impl Recorder {
     /// Fills the done page from transcript.md: the meta line and the readable transcript.
     fn show_transcript(self: &Rc<Self>, markdown: Option<&str>, problem: Option<&str>) {
         let ok = problem.is_none() && markdown.is_some();
-        self.done_heading.set_label(if ok {
-            "Transcript ready"
-        } else {
-            "Meeting saved"
-        });
-        self.done_icon.set_icon_name(Some(if ok {
-            "object-select-symbolic"
-        } else {
-            "dialog-warning-symbolic"
-        }));
+        // A heading and an icon only when something went wrong; a transcript
+        // that is there speaks for itself.
+        self.done_heading.set_label("Meeting saved");
+        self.done_heading.set_visible(!ok);
+        self.done_icon
+            .set_icon_name(Some("dialog-warning-symbolic"));
+        self.done_icon.set_visible(!ok);
         self.copy_button.set_sensitive(markdown.is_some());
-        self.actions_button.set_sensitive(markdown.is_some());
+        // Your actions work on the transcript; the path is there without one.
+        if let Some(action) = self
+            .window
+            .lookup_action("run-action")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(markdown.is_some());
+        }
         self.refresh_actions();
 
         while let Some(row) = self.transcript_list.row_at_index(0) {
@@ -4247,6 +4292,70 @@ impl Recorder {
         self.window.set_visible(false);
     }
 
+    /// The discard button, with the buttons in its row closer together so the
+    /// three of them do not make the window wider.
+    fn show_discard(&self, show: bool) {
+        self.discard_button.set_visible(show);
+        if let Some(row) = self.discard_button.parent() {
+            if show {
+                row.add_css_class("tight");
+            } else {
+                row.remove_css_class("tight");
+            }
+        }
+    }
+
+    /// Asks before throwing the paused recording away.
+    fn confirm_discard(self: &Rc<Self>) {
+        let dialog = adw::AlertDialog::new(
+            Some("Discard this recording?"),
+            Some(
+                "Everything recorded so far is thrown away, the camera too when it was on. \
+                 Nothing is saved, and you can start again.",
+            ),
+        );
+        dialog.add_response("keep", "Keep recording");
+        dialog.add_response("discard", "Discard");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_close_response("keep");
+        let this = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response == "discard" {
+                this.discard();
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Throws the recording away: the raw audio and the camera's parts go, no
+    /// meeting folder is made, and the window is ready for a new recording.
+    fn discard(self: &Rc<Self>) {
+        if self.state.get() != State::Recording || self.starting.get() {
+            return;
+        }
+        self.mic.stop_recording();
+        self.system.stop_recording();
+        let webcam = self.webcam.end();
+        let staging = self.staging.borrow_mut().take();
+        gio::spawn_blocking(move || {
+            crate::webcam::discard(webcam);
+            if let Some(staging) = staging {
+                let _ = std::fs::remove_dir_all(staging);
+            }
+        });
+        self.paused.set(false);
+        self.paused_secs.set(0);
+        self.pause_began.set(0);
+        self.freeze_meters(false);
+        self.set_compact(false);
+        self.timer.set_label("00:00");
+        self.compact_timer.set_label("00:00");
+        self.set_state(State::Idle);
+        self.update_preview();
+        self.toast("Recording discarded");
+    }
+
     fn confirm_close_recording(self: &Rc<Self>) {
         let dialog = adw::AlertDialog::new(
             Some("Still recording"),
@@ -4789,6 +4898,7 @@ fn load_css() {
          .transcript-editor { background: alpha(currentColor, 0.06); border-radius: 6px; padding: 4px 6px; }
          .transcript-editor text { background: transparent; }
          .done-icon { color: @accent_color; }
+         .tight > button.pill { padding-left: 22px; padding-right: 22px; }
          .player { padding: 6px 14px 6px 6px; }
          .notes { background: @window_bg_color; border-left: 1px solid alpha(currentColor, 0.1); }
          .notes-toggle { min-height: 24px; min-width: 24px; padding: 0 6px; border-radius: 6px;

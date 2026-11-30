@@ -46,7 +46,7 @@ Your microphone and whatever your computer plays are recorded as two separate tr
 
 <p align="center"><img src="screenshots/recording.webp" alt="Recording: both meters moving, the clock, Pause and Stop recording" width="440">&nbsp;&nbsp;<img src="screenshots/paused.webp" alt="Paused: both waves frozen and dimmed with a PAUSED sign, Resume and Stop recording" width="440"></p>
 
-**Pause** freezes both waves under a "❚❚ PAUSED" sign and stops the clock; nothing is written to either track until you press **Resume**.
+**Pause** freezes both waves under a "❚❚ PAUSED" sign and stops the clock; nothing is written to either track until you press **Resume**. While paused, **Discard…** throws the recording away, after asking: nothing is saved, and you can start again.
 
 ### Records the inputs you pick, more than one microphone too
 
@@ -120,7 +120,7 @@ Chapters are an extra, not a requirement: without an agent the button is simply 
 
 ### Runs your own actions
 
-Put a few scripts of your own under **Actions** on the done page: store the transcript in your notes, publish it, mail it around. They go in `~/.config/omarchy-meeting-recorder/config.toml`, each with a name for the menu and a command. An action can also run on its own, as soon as the transcript is done. Until there is one, the button is **Add actions…** and explains how. See [Actions](#actions).
+Put a few scripts of your own under **Actions** on the done page: store the transcript in your notes, publish it, mail it around. They go in `~/.config/omarchy-meeting-recorder/config.toml`, each with a name for the menu and a command. An action can also run on its own, as soon as the transcript is done. The menu always has **Copy path to clipboard** at the top, for the meeting folder; until there is an action of your own, **Add actions…** below it explains how. See [Actions](#actions).
 
 ### Wears your Omarchy theme
 
