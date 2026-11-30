@@ -1,6 +1,6 @@
 pkgbase = omarchy-meeting-recorder-bin
 	pkgdesc = Meeting Recorder for Omarchy: record the mic and the computer audio, transcribed on your own machine with speakers, chapters and a player
-	pkgver = 1.8.0
+	pkgver = 1.9.0
 	pkgrel = 1
 	url = https://github.com/jankeesvw/omarchy-meeting-recorder
 	install = omarchy-meeting-recorder.install
@@ -23,7 +23,7 @@ pkgbase = omarchy-meeting-recorder-bin
 	provides = omarchy-meeting-recorder
 	conflicts = omarchy-meeting-recorder
 	options = !debug
-	source_x86_64 = https://github.com/jankeesvw/omarchy-meeting-recorder/releases/download/v1.8.0/omarchy-meeting-recorder-1.8.0-x86_64-linux.tar.gz
-	sha256sums_x86_64 = 8b728d4690150fa8bb2534286e6e07c23132bdfff01cb04fa0cbdd95c2c21fca
+	source_x86_64 = https://github.com/jankeesvw/omarchy-meeting-recorder/releases/download/v1.9.0/omarchy-meeting-recorder-1.9.0-x86_64-linux.tar.gz
+	sha256sums_x86_64 = db0e1ffbfd13829ecf1069d2889edfab64505c37facacafc84582999781ad5b0
 
 pkgname = omarchy-meeting-recorder-bin
