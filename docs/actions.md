@@ -4,7 +4,7 @@ Actions are your own scripts, one click away on the done page of every meeting. 
 
 <p align="center"><img src="../screenshots/actions-menu.webp" alt="Clicking Actions on the done page: the view zooms in on the menu with Store transcript in Obsidian and Publish as public transcript" width="700"></p>
 
-Until you add one, the done page shows **Add actions…**, which brings you here.
+The menu always starts with **Copy path to clipboard**, which copies the path of the meeting folder, for a terminal or an agent. Until you add an action of your own, it has **Add actions…** below that, which brings you here.
 
 ## Adding an action
 
