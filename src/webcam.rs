@@ -70,10 +70,27 @@ fn segment(staging: &Path, n: u32) -> PathBuf {
     staging.join(format!("webcam-{n:03}.mkv"))
 }
 
-/// The preview: a small picture, a dozen frames a second, as JPEGs on stdout.
-const PREVIEW: [&str; 10] = [
-    "-vf", "scale=192:-2,fps=12", "-c:v", "mjpeg", "-q:v", "7", "-f", "image2pipe", "pipe:1", "-y",
+/// The preview: a small picture, at most a dozen frames a second, as JPEGs on
+/// stdout. Not with the fps filter: for a camera slower than that it makes up
+/// frames, and next to the recording ffmpeg then stops after a few seconds.
+const PREVIEW: [&str; 12] = [
+    "-vf", "scale=192:-2", "-fpsmax", "12", "-c:v", "mjpeg", "-q:v", "7", "-f", "image2pipe", "pipe:1", "-y",
 ];
+
+/// Records `input` into `file`, with the preview on stdout.
+fn record(format: &str, input: &Path, file: &Path) -> Command {
+    let mut command = ffmpeg();
+    command
+        .args(["-f", format, "-i"])
+        .arg(input)
+        .args(["-map", "0:v"])
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-y"])
+        .arg(file)
+        .args(["-map", "0:v"])
+        .args(PREVIEW)
+        .stdin(Stdio::piped());
+    command
+}
 
 /// An ffmpeg that stops with the app, should the app go away mid-recording,
 /// instead of filling the disk or keeping the camera on.
@@ -236,17 +253,7 @@ impl Webcam {
         }
         self.stop_preview();
         let file = segment(&staging, self.parts.borrow().len() as u32);
-        let mut command = ffmpeg();
-        command
-            .args(["-thread_queue_size", "512", "-f", "v4l2", "-i"])
-            .arg(&device)
-            .args(["-map", "0:v"])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-y"])
-            .arg(&file)
-            .args(["-map", "0:v"])
-            .args(PREVIEW)
-            .stdin(Stdio::piped());
-        match command.spawn() {
+        match record("v4l2", &device, &file).spawn() {
             Ok(mut child) => {
                 let (first, heard) = async_channel::bounded(1);
                 read_frames(&mut child, &self.frames, Some(first));
@@ -478,6 +485,34 @@ pub fn export(staging: &Path, out: &Path, plan: Plan) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_camera_is_recorded_to_the_end() {
+        let file = std::env::temp_dir().join(format!("webcam-slow-{}.mkv", std::process::id()));
+        let input = Path::new("testsrc=r=5:s=320x180:d=10");
+        let mut child = record("lavfi", input, &file).spawn().unwrap();
+        let mut preview = child.stdout.take().unwrap();
+        let drain = std::thread::spawn(move || std::io::copy(&mut preview, &mut std::io::sink()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if Instant::now() > deadline => break None,
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = drain.join();
+        let frames = Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(status.is_some_and(|status| status.success()), "ffmpeg ended with {status:?}");
+        assert_eq!(String::from_utf8_lossy(&frames.stdout).trim(), "50");
+    }
 
     #[test]
     fn a_discarded_recording_stops_the_parts_still_closing() {
