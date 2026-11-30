@@ -1102,6 +1102,10 @@ fn run_whisper(
     params.set_suppress_blank(true);
     params.set_suppress_nst(true);
     params.set_no_speech_thold(0.6);
+    // Do not feed each 30 s window's text back as prompt for the next: a
+    // single repetition loop otherwise poisons punctuation for the rest of
+    // a long recording.
+    params.set_no_context(true);
     // Word times, so a segment can be split where the speaker changes.
     params.set_token_timestamps(true);
     params.set_split_on_word(true);
@@ -1289,12 +1293,19 @@ fn phrases(
     // A sentence is never split between speakers: a piece that stops without
     // a sentence end is joined to the next one when that follows within a
     // short pause, and the speaker is then chosen for the sentence as a whole.
+    // Do not join across a pause where the speaker already changed or past
+    // the paragraph length cap, so unpunctuated output cannot merge whole
+    // exchanges into one turn.
     let mut sentences: Vec<Phrase> = Vec::new();
     for piece in pieces {
         match sentences.last_mut() {
             Some(previous)
                 if !ends_sentence(previous.words.last().map_or("", String::as_str))
-                    && piece.start_ms - previous.end_ms < 3000 =>
+                    && piece.start_ms - previous.end_ms < 3000
+                    && piece.end_ms - previous.start_ms < PARAGRAPH_MAX_MS
+                    && (piece.start_ms - previous.end_ms < 250
+                        || speakers.speaker(previous.start_ms, previous.end_ms)
+                            == speakers.speaker(piece.start_ms, piece.end_ms)) =>
             {
                 previous.words.extend(piece.words);
                 previous.end_ms = piece.end_ms.max(previous.end_ms);
@@ -1760,5 +1771,44 @@ mod tests {
         assert!(!voice_heard(Some(&heard), 30_000, 32_000));
         assert!(!voice_heard(Some(&[]), 0, 1_000));
         assert!(voice_heard(None, 0, 1_000));
+    }
+
+    #[test]
+    fn unpunctuated_words_still_split_at_a_speaker_change() {
+        let mix = vec![0.1f32; WHISPER_RATE * 6];
+        let glued = Glued::new(
+            &mix,
+            &[Region {
+                start: 0,
+                onset: 0,
+                end: mix.len(),
+            }],
+        );
+        let speakers = Speakers::Turns(vec![turn(0, 2000, 0), turn(2300, 5000, 1)]);
+        let word = |text: &str, start_ms: i64, end_ms: i64| Word {
+            text: text.into(),
+            start_ms,
+            end_ms,
+            no_speech: 0.0,
+            segment: 0,
+        };
+        let words = vec![
+            word("hello", 100, 400),
+            word("there", 450, 800),
+            word("general", 2400, 2800),
+            word("kenobi", 2850, 3300),
+        ];
+        let out = phrases(&words, &glued, &speakers, &mix, true);
+        let got: Vec<(&str, &str)> = out
+            .iter()
+            .map(|s| (s.speaker.as_str(), s.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Speaker 1", "hello there"),
+                ("Speaker 2", "general kenobi"),
+            ]
+        );
     }
 }
