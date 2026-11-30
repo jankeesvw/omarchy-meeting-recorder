@@ -50,7 +50,7 @@ jobs:
             /cache/data/omarchy-meeting-recorder/models
             bench/.cache
           # Change the key when the bench model or the speaker model changes.
-          key: models-small.en-nemotron-353b6f8-ami-ES2004a
+          key: models-small.en-nemotron-353b6f8-ami-ES2004a-2
 
       - name: Build
         run: cargo build --release
@@ -79,14 +79,24 @@ jobs:
             target
           key: cargo-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}-${{ github.sha }}
 
-      - name: Save the models and the AMI meeting
+      # A cache is never overwritten, so one saved after a failed download would
+      # be restored empty from then on. Scores below the thresholds are fine.
+      - name: Check that the downloads are complete
+        id: downloads
         if: ${{ always() && steps.models.outputs.cache-hit != 'true' }}
+        run: |
+          if python3 -c 'import json, sys; sys.exit(any("error" in c for c in json.load(open("bench-results.json"))["cases"].values()))'; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save the models and the AMI meeting
+        if: ${{ always() && steps.downloads.outputs.complete == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
             /cache/data/omarchy-meeting-recorder/models
             bench/.cache
-          key: models-small.en-nemotron-353b6f8-ami-ES2004a
+          key: models-small.en-nemotron-353b6f8-ami-ES2004a-2
 
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
