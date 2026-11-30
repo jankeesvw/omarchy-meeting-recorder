@@ -56,6 +56,8 @@ Your microphone and whatever your computer plays are recorded as two separate tr
 
 Each microphone is recorded into a track of its own, and when you stop they become the one microphone track the rest of the app knows. They are not simply added up: two microphones in one room both hear everyone, the farther one a moment later, and adding them makes every voice sound hollow. Instead the gain is shared between them the way a conference automixer does it, moment by moment in proportion to what each one hears, so whoever speaks is heard through their own microphone, and the level and the room noise stay those of one microphone. The voices on the microphone track are told apart afterwards as usual ("You 1", "You 2").
 
+Pick **Separate files** and every microphone is saved on its own as well, next to the mix: lossless FLAC, untouched and named after the microphone (`mics/1 Rode Podcaster.flac`, `mics/2 Wireless Mic.flac`). They all start at the same moment as `computer.ogg`, so a podcast can be edited from them straight away.
+
 ### Records your webcam too, if you like
 
 Turn on **Webcam** and your camera is recorded next to the audio, as `webcam.mp4` (picture only) in the meeting folder, and a small live picture in its row shows what it sees. The video keeps time with the audio: with the camera on, a recording (or a resume) starts its audio once the first frame is in, pauses are left out as in the audio, and you can turn the camera on or off during the recording, black filling the time it was off. The toggle is remembered, and so is the camera: the first real one the system has, or the one you pick under **Camera** when there are more (OBS's virtual camera, for instance, to record the picture OBS makes). Open the meeting later and the video plays small in the corner of the transcript, in step with the audio.
@@ -158,7 +160,7 @@ Inside, the audio in the format you picked, the transcript, a `.meeting-recorder
 - the audio in the format you picked:
   - **Mono**: `audio.ogg`, mic and computer audio mixed
   - **Stereo**: `audio.ogg`, mic on the left channel, computer audio on the right
-  - **Separate files**: `mic.ogg` and `computer.ogg`
+  - **Separate files**: `mic.ogg` and `computer.ogg`, and with more than one microphone each of them on its own in `mics/` as lossless FLAC (`1 Rode Podcaster.flac`, ...)
 - `.tracks/mic.ogg` and `.tracks/computer.ogg`, a hidden copy of both tracks in mono. This is what Transcribe again uses, so the speakers stay apart whatever audio format you chose. Delete the directory if you do not need that.
 - `notes.md`, the meeting notes that were open while you recorded, when there were any
 - `webcam.mp4`, the camera, picture only and as long as the audio, when the webcam was on

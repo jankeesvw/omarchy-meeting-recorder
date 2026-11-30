@@ -24,18 +24,15 @@ use crate::notes::Notes;
 use crate::transcribe::{self, Abort, CANCELLED, Event, LANGUAGES};
 use crate::{APP_ID, APP_NAME, settings};
 
-const MIC_COLOR: (f64, f64, f64) = (0.21, 0.52, 0.89);
-/// The meters of the microphones, in order: blue as before, then colours
-/// that stay apart from it and from the computer audio's orange.
-const MIC_COLORS: [(&str, (f64, f64, f64)); 4] = [
-    ("blue", MIC_COLOR),
-    ("green", (0.18, 0.64, 0.38)),
-    ("magenta", (0.70, 0.33, 0.80)),
-    ("cyan", (0.10, 0.65, 0.70)),
-];
+use crate::theme::MIC_COLORS;
 const SYSTEM_COLOR: (f64, f64, f64) = (0.90, 0.38, 0.0);
 const FULL_SIZE: (i32, i32) = (480, 700);
 const COMPACT_SIZE: (i32, i32) = (300, 84);
+/// A wave in the minimized window, as high as there is room for two.
+const COMPACT_WAVE: i32 = 26;
+/// With more than two the waves are lower, so three still fit; from four on
+/// the window grows.
+const COMPACT_WAVE_MANY: i32 = 18;
 const DONE_SIZE: (i32, i32) = (1100, 760);
 /// The recording page with the notes next to it: wider, just as high.
 const NOTES_SIZE: (i32, i32) = (1100, FULL_SIZE.1);
@@ -382,8 +379,10 @@ struct Recorder {
     system_meter: gtk::DrawingArea,
     /// The computer audio's meter with its heading, hidden while it is off.
     system_block: gtk::Box,
-    /// The minimized window's: all microphones in one, and the computer audio.
-    compact_meters: [gtk::DrawingArea; 2],
+    /// The minimized window's waves: one per microphone (each `MicMeter`'s
+    /// `compact`), then the computer audio's.
+    compact_waves: gtk::Box,
+    compact_system_meter: gtk::DrawingArea,
     dot: gtk::Label,
     timer: gtk::Label,
     compact_dot: gtk::Label,
@@ -455,8 +454,7 @@ struct Recorder {
     full_size: Cell<(i32, i32)>,
     started_at: Cell<i64>,
     paused: Cell<bool>,
-    /// The compact meters' levels while paused.
-    frozen: [Frozen; 2],
+    /// The computer audio's levels while paused, for both of its meters.
     system_frozen: Frozen,
     /// When the animation came on screen, to keep it there long enough.
     animation_since: Cell<Option<std::time::Instant>>,
@@ -625,7 +623,6 @@ impl Recorder {
         group.add(&camera_row);
         content.append(&group);
 
-        let frozen: [Frozen; 2] = Default::default();
         let system_frozen = Frozen::default();
         let system_meter = meter(
             levels_from(&system),
@@ -910,16 +907,14 @@ impl Recorder {
         done.append(&left_column);
         done.append(&right);
 
-        // Compact mode: only the two waves and the clock.
-        let compact_meters = [
-            meter(levels_from(&mic), ("blue", MIC_COLOR), 26, &frozen[0]),
-            meter(
-                levels_from(&system),
-                ("orange", SYSTEM_COLOR),
-                26,
-                &frozen[1],
-            ),
-        ];
+        // Compact mode: only the waves, one per input, and the clock. The
+        // microphones' waves come with their meters (`show_mic_meters`).
+        let compact_system_meter = meter(
+            levels_from(&system),
+            ("orange", SYSTEM_COLOR),
+            COMPACT_WAVE,
+            &system_frozen,
+        );
         let compact_dot = gtk::Label::builder()
             .label("●")
             .css_classes(["error"])
@@ -940,8 +935,7 @@ impl Recorder {
             .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
-        compact_waves.append(&compact_meters[0]);
-        compact_waves.append(&compact_meters[1]);
+        compact_waves.append(&compact_system_meter);
         let compact_strip = gtk::Box::builder()
             .spacing(12)
             .margin_top(10)
@@ -1031,7 +1025,8 @@ impl Recorder {
             system_meter,
             system_block,
             system_frozen,
-            compact_meters,
+            compact_waves,
+            compact_system_meter,
             dot,
             timer,
             compact_dot,
@@ -1084,7 +1079,6 @@ impl Recorder {
             full_size: Cell::new(FULL_SIZE),
             started_at: Cell::new(0),
             paused: Cell::new(false),
-            frozen,
             animation_since: Cell::new(None),
             paused_secs: Cell::new(0),
             pause_began: Cell::new(0),
@@ -1213,6 +1207,16 @@ impl Recorder {
             .collect()
     }
 
+    /// What the microphones ticked are called, in the same order.
+    fn chosen_mic_labels(&self) -> Vec<String> {
+        self.mic_rows
+            .borrow()
+            .iter()
+            .filter(|m| m.check.is_active())
+            .map(|m| m.label.clone())
+            .collect()
+    }
+
     fn save_mic_choice(self: &Rc<Self>) {
         settings::save_mics(&self.chosen_mics());
         self.apply_mic_choice();
@@ -1259,9 +1263,18 @@ impl Recorder {
                 .set_input(computer.then_some(crate::audio::COMPUTER_AUDIO));
             self.show_mic_meters(&meters);
             self.system_block.set_visible(computer);
-            self.compact_meters[0].set_visible(!devices.is_empty());
-            self.compact_meters[1].set_visible(computer);
+            self.compact_system_meter.set_visible(computer);
+            let wave = compact_wave(self.compact_wave_count());
+            for meter in self.mic_meters.borrow().iter() {
+                meter.compact.set_content_height(wave);
+            }
+            self.compact_system_meter.set_content_height(wave);
         }
+    }
+
+    /// How many waves the minimized window shows: the inputs that are on.
+    fn compact_wave_count(&self) -> usize {
+        self.mic_meters.borrow().len() + usize::from(self.compact_system_meter.get_visible())
     }
 
     /// A meter for each of `mics` (device, label), each in its own colour,
@@ -1279,29 +1292,35 @@ impl Recorder {
         }
         for meter in self.mic_meters.borrow_mut().drain(..) {
             self.mic_meters_box.remove(&meter.block);
+            self.compact_waves.remove(&meter.compact);
         }
         let mut meters = Vec::new();
+        let mut previous: Option<gtk::DrawingArea> = None;
         for (i, (device, label)) in mics.iter().enumerate() {
             let frozen = Frozen::default();
-            let source = self.mic.clone();
-            let from = device.clone();
-            let area = meter(
-                move || source.levels_of(&from),
-                MIC_COLORS[i % MIC_COLORS.len()],
-                56,
-                &frozen,
-            );
+            let levels = |source: &Source, device: &str| {
+                let (source, device) = (source.clone(), device.to_owned());
+                move || source.levels_of(&device)
+            };
+            let color = MIC_COLORS[i % MIC_COLORS.len()];
+            let area = meter(levels(&self.mic, device), color, 56, &frozen);
+            let compact = meter(levels(&self.mic, device), color, COMPACT_WAVE, &frozen);
             let block = if mics.len() == 1 {
                 meter_block("You (microphone)", label, &area)
             } else {
                 meter_block(label, "", &area)
             };
             self.mic_meters_box.append(&block);
+            // In order, above the computer audio's wave.
+            self.compact_waves
+                .insert_child_after(&compact, previous.as_ref());
+            previous = Some(compact.clone());
             meters.push(MicMeter {
                 device: device.clone(),
                 label: label.clone(),
                 block,
                 area,
+                compact,
                 frozen,
             });
         }
@@ -1696,6 +1715,7 @@ impl Recorder {
                         r.started_at.get(),
                         r.selected_format(),
                         r.selected_language(),
+                        None,
                     );
                 }
                 r.shared.lock().unwrap().title = row.text().to_string();
@@ -1879,7 +1899,11 @@ impl Recorder {
             Some(r) => {
                 if r.window.is_visible() {
                     if r.compact.get() {
-                        r.compact_meters.iter().for_each(|m| m.queue_draw());
+                        r.compact_system_meter.queue_draw();
+                        r.mic_meters
+                            .borrow()
+                            .iter()
+                            .for_each(|m| m.compact.queue_draw());
                     } else if r.layout.visible_child_name().as_deref() == Some("record") {
                         r.system_meter.queue_draw();
                         r.mic_meters
@@ -2374,16 +2398,17 @@ impl Recorder {
         }
         self.compact.set(compact);
         let size = if compact {
+            let small = compact_size(self.compact_wave_count());
             let (w, h) = (self.window.width(), self.window.height());
-            if w > COMPACT_SIZE.0 && h > COMPACT_SIZE.1 {
+            if w > small.0 && h > small.1 {
                 self.full_size.set((w, h));
             }
             self.layout.set_visible_child_name("compact");
             self.arrange_notes();
             self.view.set_reveal_top_bars(false);
             // libadwaita keeps every window at least 360x200 unless told otherwise.
-            self.window.set_size_request(COMPACT_SIZE.0, COMPACT_SIZE.1);
-            COMPACT_SIZE
+            self.window.set_size_request(small.0, small.1);
+            small
         } else {
             self.view.set_reveal_top_bars(true);
             self.show_page();
@@ -2453,17 +2478,14 @@ impl Recorder {
     }
 
     fn freeze_meters(&self, frozen: bool) {
-        for (cell, source) in self.frozen.iter().zip([&self.mic, &self.system]) {
-            *cell.borrow_mut() = frozen.then(|| source.levels());
-        }
         *self.system_frozen.borrow_mut() = frozen.then(|| self.system.levels());
         for meter in self.mic_meters.borrow().iter() {
             *meter.frozen.borrow_mut() = frozen.then(|| self.mic.levels_of(&meter.device));
             meter.area.queue_draw();
+            meter.compact.queue_draw();
         }
-        for meter in std::iter::once(&self.system_meter).chain(self.compact_meters.iter()) {
-            meter.queue_draw();
-        }
+        self.system_meter.queue_draw();
+        self.compact_system_meter.queue_draw();
     }
 
     /// Asks for the language and the number of speakers, then imports.
@@ -2863,6 +2885,7 @@ impl Recorder {
             started_at,
             self.selected_format(),
             self.selected_language(),
+            Some(&self.chosen_mic_labels()),
         );
         *self.staging.borrow_mut() = Some(staging);
         *self.result_dir.borrow_mut() = None;
@@ -2909,19 +2932,9 @@ impl Recorder {
         glib::spawn_future_local(async move {
             let (audio_out, audio_staging) = (out.clone(), staging.clone());
             let saved = gio::spawn_blocking(move || {
-                let _ = std::fs::create_dir_all(&audio_out);
-                let (mic, system) = (
-                    audio_staging.join("mic.raw"),
-                    audio_staging.join("system.raw"),
-                );
-                // More than one microphone: from here on they are one track.
-                if let Err(e) = crate::audio::mix_extra_tracks(&mic) {
-                    eprintln!("{APP_NAME}: mixing the microphones: {e}");
-                }
-                let audio = export_audio(&mic, &system, &audio_out, format);
-                let tracks = export_tracks(&mic, &system, &audio_out);
+                let saved = save_audio(&audio_staging, &audio_out, format);
                 crate::webcam::export(&audio_staging, &audio_out, webcam);
-                (audio, tracks)
+                saved
             })
             .await
             .unwrap_or((false, false));
@@ -4612,20 +4625,68 @@ struct RecordingNote {
     language: String,
 }
 
+/// Saves the raw tracks of a recording in `staging` into the meeting folder
+/// `out` in `format`, and the copy in `.tracks`. True for each of the two
+/// when it was written; only then may the raw tracks go.
+fn save_audio(staging: &std::path::Path, out: &std::path::Path, format: Format) -> (bool, bool) {
+    let _ = std::fs::create_dir_all(out);
+    let (mic, system) = (staging.join("mic.raw"), staging.join("system.raw"));
+    // Saved as separate files: every microphone on its own too, kept before
+    // they are mixed. When that fails they are not mixed either, since mixing
+    // removes them, and the raw tracks stay (the recording counts as not saved).
+    let each = match format {
+        Format::Separate => crate::audio::keep_each_track(&mic).map_err(|e| {
+            eprintln!("{APP_NAME}: keeping each microphone: {e}");
+        }),
+        _ => Ok(Vec::new()),
+    };
+    // More than one microphone: from here on they are one track.
+    if each.is_ok()
+        && let Err(e) = crate::audio::mix_extra_tracks(&mic)
+    {
+        eprintln!("{APP_NAME}: mixing the microphones: {e}");
+    }
+    let labels = recorded_mic_labels(staging);
+    let exported = export_audio(&mic, &system, out, format);
+    let audio = exported && each.is_ok_and(|each| crate::export::export_mics(&each, &labels, out));
+    (audio, export_tracks(&mic, &system, out))
+}
+
+/// `mics` are the names of the microphones recorded, in recording order; None
+/// keeps the ones the note already has.
 fn write_recording_note(
     staging: &std::path::Path,
     title: &str,
     started_at: i64,
     format: Format,
     language: &str,
+    mics: Option<&[String]>,
 ) {
+    let mics = mics.map_or_else(|| recorded_mic_labels(staging), <[String]>::to_vec);
     let note = serde_json::json!({
         "title": title,
         "started_at": started_at,
         "format": format.key(),
         "language": language,
+        "mics": mics,
     });
     let _ = std::fs::write(staging.join("recording.json"), note.to_string());
+}
+
+/// The names of the microphones a recording in `staging` was made with, in
+/// recording order, as its note has them. Empty when it does not say.
+fn recorded_mic_labels(staging: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(staging.join("recording.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value["mics"].as_array().map(|mics| {
+                mics.iter()
+                    .map(|m| m.as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 fn read_recording_note(staging: &std::path::Path) -> Option<RecordingNote> {
@@ -4798,7 +4859,27 @@ struct MicMeter {
     label: String,
     block: gtk::Box,
     area: gtk::DrawingArea,
+    /// Its wave in the minimized window.
+    compact: gtk::DrawingArea,
+    /// Shared by both: the levels while paused.
     frozen: Frozen,
+}
+
+/// How high each wave in the minimized window is, with `waves` of them.
+fn compact_wave(waves: usize) -> i32 {
+    if waves <= 2 {
+        COMPACT_WAVE
+    } else {
+        COMPACT_WAVE_MANY
+    }
+}
+
+/// The minimized window with `waves` waves: as small as ever up to three,
+/// then higher for each one more (the strip has 10 px above and below).
+fn compact_size(waves: usize) -> (i32, i32) {
+    let n = waves.max(1) as i32;
+    let needed = 20 + n * compact_wave(waves) + (n - 1) * 4;
+    (COMPACT_SIZE.0, COMPACT_SIZE.1.max(needed))
 }
 
 /// What a meter shows while the recording is paused: the levels at the
@@ -4903,7 +4984,80 @@ fn meter_block(name: &str, detail: &str, meter: &gtk::DrawingArea) -> gtk::Box {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, keeps_awake, pick_window};
+    use super::{
+        COMPACT_SIZE, Format, State, compact_size, compact_wave, keeps_awake, pick_window,
+        save_audio, write_recording_note,
+    };
+
+    #[test]
+    fn the_minimized_window_fits_a_wave_for_every_input() {
+        // One microphone and the computer audio, as it always was.
+        assert_eq!(compact_size(2), COMPACT_SIZE);
+        assert_eq!(compact_wave(2), 26);
+        // Two microphones and the computer audio still fit; four make it grow.
+        assert_eq!(compact_size(3), COMPACT_SIZE);
+        for waves in 3..=6 {
+            let n = waves as i32;
+            let needed = 20 + n * compact_wave(waves) + (n - 1) * 4;
+            assert!(compact_size(waves).1 >= needed, "{waves} waves do not fit");
+        }
+        assert!(compact_size(4).1 > COMPACT_SIZE.1);
+    }
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// A raw track as the recorder writes it (s16le, 48 kHz, two channels):
+    /// a tone, `secs` long.
+    fn raw_tone(hz: f64, secs: f64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for i in 0..(48_000.0 * secs) as usize {
+            let v =
+                (0.2 * (i as f64 * hz * std::f64::consts::TAU / 48_000.0).sin() * 32767.0) as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn separate_files_save_every_microphone_on_its_own_next_to_the_mix() {
+        let root = std::env::temp_dir().join(format!("omr-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for format in [Format::Separate, Format::Mono] {
+            let staging = root.join(format!("staging-{}", format.key()));
+            let out = root.join(format!("out-{}", format.key()));
+            std::fs::create_dir_all(&staging).unwrap();
+            let (desk, lavalier) = (raw_tone(200.0, 1.0), raw_tone(500.0, 1.0));
+            std::fs::write(staging.join("mic.raw"), &desk).unwrap();
+            std::fs::write(staging.join("mic-2.raw"), &lavalier).unwrap();
+            std::fs::write(staging.join("system.raw"), raw_tone(800.0, 1.0)).unwrap();
+            let mics = ["Desk mic".to_owned(), "Lavalier".to_owned()];
+            write_recording_note(&staging, "Podcast", 0, format, "nl", Some(&mics));
+            // Renaming the meeting while it records keeps the microphones' names.
+            write_recording_note(&staging, "Podcast 2", 0, format, "nl", None);
+            assert_eq!(save_audio(&staging, &out, format), (true, true));
+            assert!(!staging.join("mic-2.raw").exists());
+            let mics_dir = out.join(crate::export::MICS_DIR);
+            if format == Format::Separate {
+                assert!(out.join("mic.ogg").is_file() && out.join("computer.ogg").is_file());
+                let decode = |path: PathBuf| {
+                    let out = Command::new("ffmpeg")
+                        .args(["-v", "error", "-i"])
+                        .arg(path)
+                        .args(["-f", "s16le", "-"])
+                        .output()
+                        .unwrap();
+                    out.stdout
+                };
+                assert!(decode(mics_dir.join("1 Desk mic.flac")) == desk);
+                assert!(decode(mics_dir.join("2 Lavalier.flac")) == lavalier);
+            } else {
+                assert!(out.join("audio.ogg").is_file());
+                assert!(!mics_dir.exists());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_machine_stays_awake_only_while_the_meeting_is_processed() {

@@ -16,6 +16,16 @@ use gtk::{gio, glib};
 
 pub type Rgb = (f64, f64, f64);
 
+/// The microphones, in recording order, by theme colour name with a fallback:
+/// blue as one microphone always had, then colours that stay apart from it
+/// and from the computer audio's orange. Meters and the player share them.
+pub const MIC_COLORS: [(&str, Rgb); 4] = [
+    ("blue", (0.21, 0.52, 0.89)),
+    ("green", (0.18, 0.64, 0.38)),
+    ("magenta", (0.70, 0.33, 0.80)),
+    ("cyan", (0.10, 0.65, 0.70)),
+];
+
 #[derive(Clone, Debug, Default)]
 pub struct Theme {
     pub dark: bool,

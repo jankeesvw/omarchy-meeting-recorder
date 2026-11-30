@@ -4,7 +4,8 @@
 //! The microphone side can be more than one microphone. Each extra one is
 //! recorded into a track of its own next to the first, and when the recording
 //! stops they are mixed into it (`mix_extra_tracks`), so everything after that
-//! still sees one microphone track.
+//! still sees one microphone track. A recording saved as separate files keeps
+//! each microphone's own track too (`keep_each_track`).
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -289,6 +290,47 @@ fn extra_tracks(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Where `keep_each_track` keeps every microphone's own track, next to `path`.
+fn kept_dir(path: &Path) -> PathBuf {
+    path.with_file_name("mics")
+}
+
+/// The microphone tracks kept apart next to `path` (`mics/1.raw`, `mics/2.raw`,
+/// ...), in recording order. Empty when they were not kept.
+pub fn kept_tracks(path: &Path) -> Vec<PathBuf> {
+    let dir = kept_dir(path);
+    (1..)
+        .map(|n| dir.join(format!("{n}.raw")))
+        .take_while(|p| p.is_file())
+        .collect()
+}
+
+/// With more than one microphone, keeps each one's track as it was recorded,
+/// before `mix_extra_tracks` turns them into one: `mics/1.raw` is the first,
+/// `mics/2.raw` the next. Hard links, so nothing is copied. They appear all at
+/// once or not at all, and once there they stay, so stopping again after a
+/// crash finds them as they were. Returns the kept tracks, in order; empty
+/// with only one microphone.
+pub fn keep_each_track(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let kept = kept_tracks(path);
+    if !kept.is_empty() {
+        return Ok(kept);
+    }
+    let extras = extra_tracks(path);
+    if extras.is_empty() || !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let part = path.with_file_name("mics.part");
+    let _ = std::fs::remove_dir_all(&part);
+    std::fs::create_dir(&part)?;
+    let tracks = std::iter::once(path).chain(extras.iter().map(PathBuf::as_path));
+    for (n, track) in tracks.enumerate() {
+        std::fs::hard_link(track, part.join(format!("{}.raw", n + 1)))?;
+    }
+    std::fs::rename(&part, kept_dir(path))?;
+    Ok(kept_tracks(path))
+}
+
 /// A microphone the system has: its PulseAudio source name and what it is called.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Microphone {
@@ -377,21 +419,32 @@ fn parse_microphones(json: &str) -> Vec<Microphone> {
 /// total sound, the person speaking is heard through their own microphone,
 /// and together the gains always add up to one, so the level stays the same
 /// as with one microphone and the room noise does not add up.
+///
+/// When the tracks were kept apart (`keep_each_track`), the mix is made from
+/// those, so mixing again after a crash gives the same mix instead of mixing
+/// the mix once more.
 pub fn mix_extra_tracks(path: &Path) -> std::io::Result<()> {
     let extras = extra_tracks(path);
-    if extras.is_empty() {
+    let kept = kept_tracks(path);
+    if extras.is_empty() && kept.len() < 2 {
         return Ok(());
     }
     let mixed = path.with_extension("mixed");
     {
         let mut inputs: Vec<Box<dyn Read>> = Vec::new();
-        // No first track (no microphone at all when it started) is silence.
-        inputs.push(match File::open(path) {
-            Ok(file) => Box::new(BufReader::new(file)),
-            Err(_) => Box::new(std::io::empty()),
-        });
-        for extra in &extras {
-            inputs.push(Box::new(BufReader::new(File::open(extra)?)));
+        if kept.len() >= 2 {
+            for track in &kept {
+                inputs.push(Box::new(BufReader::new(File::open(track)?)));
+            }
+        } else {
+            // No first track (no microphone at all when it started) is silence.
+            inputs.push(match File::open(path) {
+                Ok(file) => Box::new(BufReader::new(file)),
+                Err(_) => Box::new(std::io::empty()),
+            });
+            for extra in &extras {
+                inputs.push(Box::new(BufReader::new(File::open(extra)?)));
+            }
         }
         let mut out = BufWriter::new(File::create(&mixed)?);
         gain_share(&mut inputs, &mut out)?;
@@ -834,6 +887,33 @@ mod tests {
         );
         assert!(!dir.join("mic-2.raw").exists() && !dir.join("mic-3.raw").exists());
         assert!(!dir.join("mic.mixed").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn separate_files_keep_every_microphone() {
+        let dir = std::env::temp_dir().join(format!("mr-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mic = dir.join("mic.raw");
+        let (first, second) = (tone(200.0, 0.2, 0.5), tone(400.0, 0.2, 0.5));
+        std::fs::write(&mic, &first).unwrap();
+        // One microphone: nothing to keep apart.
+        assert!(keep_each_track(&mic).unwrap().is_empty());
+        std::fs::write(dir.join("mic-2.raw"), &second).unwrap();
+        let kept = keep_each_track(&mic).unwrap();
+        assert_eq!(kept, vec![dir.join("mics/1.raw"), dir.join("mics/2.raw")]);
+        mix_extra_tracks(&mic).unwrap();
+        let mixed = std::fs::read(&mic).unwrap();
+        assert_ne!(mixed, first);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), first);
+        assert_eq!(std::fs::read(&kept[1]).unwrap(), second);
+        assert!(!dir.join("mic-2.raw").exists());
+        // Stopping again after a crash: the same tracks, and the same mix
+        // rather than the mix mixed again.
+        assert_eq!(keep_each_track(&mic).unwrap(), kept);
+        mix_extra_tracks(&mic).unwrap();
+        assert_eq!(std::fs::read(&mic).unwrap(), mixed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
