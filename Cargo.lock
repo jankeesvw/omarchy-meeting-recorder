@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "omarchy-meeting-recorder"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "async-channel",
  "gtk4",

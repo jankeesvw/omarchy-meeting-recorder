@@ -1,6 +1,6 @@
 [package]
 name = "omarchy-meeting-recorder"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2024"
 
 [dependencies]
