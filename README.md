@@ -203,6 +203,14 @@ languages = ["th", "ja", "Korean"]
 
 They are added after the built-in ones, named the way whisper names them (Thai, Japanese, Korean), and picked up the next time the app starts. A name whisper does not know is skipped. The `.en` models only transcribe English, so use a multilingual model, like the default `large-v3-turbo`, for other languages.
 
+### The agent's file limit
+
+The agent that writes the chapters can only write files up to a set size, so a runaway agent cannot fill the disk. That is 4 MiB for Claude Code, Codex and goose, which keep larger files of their own, and 1 MiB for the others. An agent that writes past it is stopped by the kernel (`SIGXFSZ`) and the meeting gets no chapters. To give every agent more room, set the limit in MiB in `~/.config/omarchy-meeting-recorder/config.toml`:
+
+```toml
+agent_file_limit_mib = 16   # 1 to 1024
+```
+
 ## Actions
 
 Your own scripts, picked from the **Actions** menu on the done page: store the transcript in Obsidian, publish it, mail it around. Each is a name and a command in `~/.config/omarchy-meeting-recorder/config.toml`; the command gets the meeting folder and the meeting's details, and what it prints last shows up in the app, with an **Open** button for a link. Give one `auto = true` and it runs by itself every time a transcript is done, after the chapters when there are any: a meeting is filed in your notes, or handed to a pipeline of your own, without a click.
