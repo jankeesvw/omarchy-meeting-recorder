@@ -631,7 +631,11 @@ pub fn transcribe(
             &language,
             (done, done + share),
             false,
-            RECORDING_TEXT_CTX,
+            if matches!(speakers, Speakers::Side("You", _)) {
+                MIC_TEXT_CTX
+            } else {
+                RECORDING_TEXT_CTX
+            },
             events,
             abort,
         )?;
@@ -1013,6 +1017,11 @@ struct Word {
 /// An imported file gets none: on FLEURS, all of it let 36 of 647 sentences
 /// repeat the window before, none gave no loops.
 const RECORDING_TEXT_CTX: i32 = 64;
+
+/// The mic side gets none. On a quiet, muffled mic (the German call in #20)
+/// one made-up sentence still looped 139 times at 64 tokens and 136 at 32; only
+/// none stopped it. The computer side keeps `RECORDING_TEXT_CTX`.
+const MIC_TEXT_CTX: i32 = 0;
 
 #[allow(clippy::too_many_arguments)]
 fn run_whisper(
