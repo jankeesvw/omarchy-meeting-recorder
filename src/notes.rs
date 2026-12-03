@@ -62,6 +62,33 @@ pub fn paragraph_at(paragraphs: &[(usize, usize)], offset: usize) -> Option<usiz
         .or_else(|| paragraphs.len().checked_sub(1))
 }
 
+/// Dims with the text's own colour, so the dimmed paragraphs follow the theme.
+fn follow_text_color(view: &gtk::TextView, dim: &gtk::TextTag) {
+    let color = view.color();
+    dim.set_foreground_rgba(Some(&gdk::RGBA::new(
+        color.red(),
+        color.green(),
+        color.blue(),
+        0.28,
+    )));
+}
+
+/// After a theme switch: gives the dimmed paragraphs of every notes panel
+/// under `widget` the new text colour, which no style class can reach.
+pub fn follow_theme(widget: &gtk::Widget) {
+    if let Some(view) = widget.downcast_ref::<gtk::TextView>()
+        && view.has_css_class("notes-text")
+        && let Some(dim) = view.buffer().tag_table().lookup("dim")
+    {
+        follow_text_color(view, &dim);
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        follow_theme(&current);
+        child = current.next_sibling();
+    }
+}
+
 pub struct Notes {
     pub widget: gtk::Box,
     pub close_button: gtk::Button,
@@ -89,14 +116,14 @@ pub struct Notes {
 }
 
 impl Notes {
-    /// The panel looks like Omawrite: a centred column of monospaced text on
-    /// the theme's background, and a quiet footer with the file and the controls.
+    /// The panel looks like the rest of the app: a heading with the file and the
+    /// controls at the top, and the text in a card in the app's own font.
     pub fn new() -> Rc<Self> {
         let view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             // Room above the first paragraph and below the last, so both can sit in the middle.
-            .top_margin(220)
-            .bottom_margin(320)
+            .top_margin(160)
+            .bottom_margin(240)
             .pixels_below_lines(4)
             .css_classes(["notes-text"])
             .build();
@@ -111,7 +138,7 @@ impl Notes {
         // After the layout pass: changing the text view while GTK lays it out aborts.
         let weak = view.downgrade();
         scroller.hadjustment().connect_changed(move |adj| {
-            let side = ((adj.page_size() - 680.0) / 2.0).max(32.0) as i32;
+            let side = ((adj.page_size() - 680.0) / 2.0).max(20.0) as i32;
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
                 let Some(view) = weak.upgrade() else { return };
@@ -122,44 +149,59 @@ impl Notes {
             });
         });
 
+        // The scroller sits in a card, like the transcript beside it.
+        scroller.add_css_class("card");
+        scroller.set_overflow(gtk::Overflow::Hidden);
+
         let file_label = gtk::Label::builder()
-            .css_classes(["notes-footer"])
+            .css_classes(["dim-label"])
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
         let position_label = gtk::Label::builder()
-            .css_classes(["notes-footer"])
+            .css_classes(["dim-label", "numeric"])
             .margin_end(6)
             .build();
         let button = |icon: &str, tooltip: &str| {
             gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(tooltip)
-                .css_classes(["flat", "notes-button"])
+                .css_classes(["flat", "circular"])
                 .valign(gtk::Align::Center)
                 .build()
         };
         let previous_button = button("go-up-symbolic", "Previous paragraph (Ctrl+↑)");
         let next_button = button("go-down-symbolic", "Next paragraph (Ctrl+↓)");
         let close_button = button("window-close-symbolic", "Close the meeting notes");
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        footer.set_margin_top(4);
-        footer.set_margin_bottom(6);
-        footer.set_margin_start(18);
-        footer.set_margin_end(8);
-        footer.append(&file_label);
-        footer.append(&position_label);
-        footer.append(&previous_button);
-        footer.append(&next_button);
-        footer.append(&close_button);
+        // A heading like the app's others, with the controls and the close
+        // button at the top, level with the window's own.
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        header.set_margin_top(8);
+        header.set_margin_bottom(10);
+        header.set_margin_start(24);
+        header.set_margin_end(8);
+        header.append(
+            &gtk::Label::builder()
+                .label("Notes")
+                .css_classes(["heading"])
+                .build(),
+        );
+        header.append(&file_label);
+        header.append(&position_label);
+        header.append(&previous_button);
+        header.append(&next_button);
+        header.append(&close_button);
 
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("notes");
         widget.set_hexpand(true);
         widget.set_visible(false);
+        scroller.set_margin_start(24);
+        scroller.set_margin_end(24);
+        scroller.set_margin_bottom(24);
+        widget.append(&header);
         widget.append(&scroller);
-        widget.append(&footer);
 
         let notes = Rc::new(Notes {
             widget,
@@ -305,13 +347,7 @@ impl Notes {
         let buffer = self.view.buffer();
         let (start, end) = buffer.bounds();
         buffer.remove_tag(&self.dim, &start, &end);
-        let color = self.view.color();
-        self.dim.set_foreground_rgba(Some(&gdk::RGBA::new(
-            color.red(),
-            color.green(),
-            color.blue(),
-            0.28,
-        )));
+        follow_text_color(&self.view, &self.dim);
         let text = buffer.text(&start, &end, false);
         let paragraphs = paragraphs(&text);
         let cursor = usize::try_from(buffer.cursor_position()).unwrap_or(0);

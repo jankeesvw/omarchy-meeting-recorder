@@ -293,6 +293,12 @@ pub fn run(open: Option<&str>) -> glib::ExitCode {
             for window in gtk::Window::list_toplevels() {
                 redraw(&window);
             }
+            // Once the new colours are in the widgets' styles.
+            glib::idle_add_local_once(|| {
+                for window in gtk::Window::list_toplevels() {
+                    crate::notes::follow_theme(&window);
+                }
+            });
         });
         app.set_accels_for_action("win.compact", &["<Control>m"]);
         app.set_accels_for_action("win.find", &["<Control>f"]);
@@ -4900,7 +4906,7 @@ fn load_css() {
          .done-icon { color: @accent_color; }
          .tight > button.pill { padding-left: 22px; padding-right: 22px; }
          .player { padding: 6px 14px 6px 6px; }
-         .notes { background: @window_bg_color; border-left: 1px solid alpha(currentColor, 0.1); }
+         .notes { background: var(--window-bg-color); }
          .notes-toggle { min-height: 24px; min-width: 24px; padding: 0 6px; border-radius: 6px;
                                 border: 1px solid alpha(currentColor, 0.25); font-family: \"IBM Plex Mono\", \"JetBrainsMono Nerd Font\", monospace;
                                 font-size: 13px; color: alpha(currentColor, 0.6); }
@@ -4908,13 +4914,8 @@ fn load_css() {
          .webcam-preview { border-radius: 6px; background: black; margin: 6px 4px 6px 0; }
          .player-video { border-radius: 10px; background: black; }
          .webcam-pip { border-radius: 10px; box-shadow: 0 10px 30px alpha(black, 0.45); }
-         .notes-text { font-family: \"IBM Plex Mono\", \"JetBrainsMono Nerd Font\", \"JetBrains Mono\", monospace;
-                              font-size: 21px; line-height: 1.6; background: transparent; caret-color: currentColor; }
-         .notes-text text { background: transparent; }
-         .notes-footer { font-family: \"IBM Plex Mono\", \"JetBrainsMono Nerd Font\", \"JetBrains Mono\", monospace;
-                                font-size: 11px; color: alpha(currentColor, 0.5); }
-         .notes-button { min-height: 26px; min-width: 26px; padding: 2px; color: alpha(currentColor, 0.5); }
-         .notes-button:hover { color: currentColor; }",
+         .notes-text { font-size: 1.05em; line-height: 1.3; background: transparent; caret-color: currentColor; }
+         .notes-text text { background: transparent; }",
     );
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
