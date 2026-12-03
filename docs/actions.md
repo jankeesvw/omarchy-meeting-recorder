@@ -2,7 +2,7 @@
 
 Actions are your own scripts, one click away on the done page of every meeting. File the transcript in your notes, publish it, mail it to the people who were there, open a ticket: anything you can write as a command.
 
-<p align="center"><img src="../screenshots/actions-menu.webp" alt="Clicking Actions on the done page: the view zooms in on the menu with Store transcript in Obsidian and Publish as public transcript" width="700"></p>
+<p align="center"><img src="../screenshots/actions-menu.webp" alt="Clicking Actions on the done page: the view zooms in on the menu with Copy path to clipboard, Store transcript in Obsidian and Publish as public transcript" width="700"></p>
 
 The menu always starts with **Copy path to clipboard**, which copies the path of the meeting folder, for a terminal or an agent. Until you add an action of your own, it has **Add actions…** below that, which brings you here.
 

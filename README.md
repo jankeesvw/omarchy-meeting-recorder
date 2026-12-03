@@ -38,13 +38,13 @@ Prefer to build it yourself? See [Build from source](#build-from-source), or gra
 
 The app opens ready, not recording. The two meters are live from the start, the same moving waves as while recording, so you can see that both your microphone and the computer audio arrive before the meeting begins. Type a name if you like (otherwise it becomes "Meeting 14:30"), pick the audio format and the transcript language, and press **Start recording**.
 
-<p align="center"><img src="screenshots/ready.webp" alt="The ready page: meeting name, audio file, language, two meters that say Not recording, the Start recording button and Import an audio file, or drop one here" width="440"></p>
+<p align="center"><img src="screenshots/ready.webp" alt="The ready page: meeting name, audio file, language, inputs, webcam, a wave for the microphone and one for the computer audio, the Start recording button and Import an audio file" width="440"></p>
 
 ### Records both sides of the call
 
 Your microphone and whatever your computer plays are recorded as two separate tracks. The name, the audio format and the language can all still be changed during the call.
 
-<p align="center"><img src="screenshots/recording.webp" alt="Recording: both meters moving, the clock, Pause and Stop recording" width="440">&nbsp;&nbsp;<img src="screenshots/paused.webp" alt="Paused: both waves frozen and dimmed with a PAUSED sign, Resume and Stop recording" width="440"></p>
+<p align="center"><img src="screenshots/recording.webp" alt="Recording: both waves moving, the clock, Pause and Stop recording" width="440">&nbsp;&nbsp;<img src="screenshots/paused.webp" alt="Paused: both waves frozen and dimmed with a PAUSED sign, Discard, Resume and Stop recording" width="440"></p>
 
 **Pause** freezes both waves under a "❚❚ PAUSED" sign and stops the clock; nothing is written to either track until you press **Resume**. While paused, **Discard…** throws the recording away, after asking: nothing is saved, and you can start again.
 
@@ -120,7 +120,7 @@ Chapters are an extra, not a requirement: without an agent the button is simply 
 
 ### Runs your own actions
 
-Put a few scripts of your own under **Actions** on the done page: store the transcript in your notes, publish it, mail it around. They go in `~/.config/omarchy-meeting-recorder/config.toml`, each with a name for the menu and a command. An action can also run on its own, as soon as the transcript is done. The menu always has **Copy path to clipboard** at the top, for the meeting folder; until there is an action of your own, **Add actions…** below it explains how. See [Actions](#actions).
+Put a few scripts of your own under **Actions** on the done page: store the transcript in your notes, publish it, mail it around. They go in `~/.config/omarchy-meeting-recorder/config.toml`, each with a name for the menu and a command. An action can also run on its own, as soon as the transcript is done, or sit on the start screen too, for things that need no meeting. The menu always has **Copy path to clipboard** at the top, for the meeting folder; until there is an action of your own, **Add actions…** below it explains how. See [Actions](#actions).
 
 ### Wears your Omarchy theme
 
@@ -207,7 +207,7 @@ They are added after the built-in ones, named the way whisper names them (Thai, 
 
 Your own scripts, picked from the **Actions** menu on the done page: store the transcript in Obsidian, publish it, mail it around. Each is a name and a command in `~/.config/omarchy-meeting-recorder/config.toml`; the command gets the meeting folder and the meeting's details, and what it prints last shows up in the app, with an **Open** button for a link. Give one `auto = true` and it runs by itself every time a transcript is done, after the chapters when there are any: a meeting is filed in your notes, or handed to a pipeline of your own, without a click. Give one `start = true` and it is on the start screen too, for things that need no meeting, like opening a past one.
 
-<p align="center"><img src="screenshots/actions-menu.webp" alt="Clicking Actions on the done page: the view zooms in on the menu with Store transcript in Obsidian and Publish as public transcript" width="700"></p>
+<p align="center"><img src="screenshots/actions-menu.webp" alt="Clicking Actions on the done page: the view zooms in on the menu with Copy path to clipboard, Store transcript in Obsidian and Publish as public transcript" width="700"></p>
 
 [docs/actions.md](docs/actions.md) explains it all, with two complete examples (Store transcript in Obsidian, and Publish as public transcript, where your default agent writes the summary) and a section for your agent, so you can ask it to write actions for you.
 
