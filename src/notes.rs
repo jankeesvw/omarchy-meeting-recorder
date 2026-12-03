@@ -62,6 +62,17 @@ pub fn paragraph_at(paragraphs: &[(usize, usize)], offset: usize) -> Option<usiz
         .or_else(|| paragraphs.len().checked_sub(1))
 }
 
+/// The room above the first paragraph and below the last, for a panel showing
+/// `visible` pixels of text: half of that, so either one can sit in the middle
+/// and even short notes scroll. Notes that fit without scrolling were sometimes
+/// not drawn at all while the window had focus.
+pub fn room_around(visible: f64) -> i32 {
+    if visible <= 0.0 {
+        return 160;
+    }
+    (visible / 2.0).ceil() as i32
+}
+
 /// Dims with the text's own colour, so the dimmed paragraphs follow the theme.
 fn follow_text_color(view: &gtk::TextView, dim: &gtk::TextTag) {
     let color = view.color();
@@ -121,9 +132,10 @@ impl Notes {
     pub fn new() -> Rc<Self> {
         let view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
-            // Room above the first paragraph and below the last, so both can sit in the middle.
-            .top_margin(160)
-            .bottom_margin(240)
+            // Room above the first paragraph and below the last, so both can
+            // sit in the middle: set to the panel's height once it has one.
+            .top_margin(room_around(0.0))
+            .bottom_margin(room_around(0.0))
             .pixels_below_lines(4)
             .css_classes(["notes-text"])
             .build();
@@ -257,10 +269,16 @@ impl Notes {
         });
 
         let weak = Rc::downgrade(&notes);
-        notes.scroller.vadjustment().connect_changed(move |_| {
+        notes.scroller.vadjustment().connect_changed(move |adj| {
+            let room = room_around(adj.page_size());
             let weak = weak.clone();
+            // After the layout pass, like the side margins.
             glib::idle_add_local_once(move || {
                 if let Some(notes) = weak.upgrade() {
+                    if notes.view.top_margin() != room {
+                        notes.view.set_top_margin(room);
+                        notes.view.set_bottom_margin(room);
+                    }
                     notes.recenter();
                 }
             });
@@ -472,6 +490,20 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_notes_still_scroll_and_any_paragraph_can_be_in_the_middle() {
+        // Room above and below of half the visible height each: even a single
+        // line is taller than the panel, and the first and last paragraphs
+        // can scroll to the middle.
+        for visible in [300.0, 834.0, 1400.0] {
+            let room = room_around(visible);
+            assert!(f64::from(2 * room) >= visible, "{visible}: {room}");
+            assert!(f64::from(room) >= visible / 2.0 - 1.0, "{visible}: {room}");
+        }
+        // Before the panel has a size, keep some room.
+        assert!(room_around(0.0) > 0);
+    }
 
     #[test]
     fn paragraphs_are_runs_of_lines_between_blank_ones() {
