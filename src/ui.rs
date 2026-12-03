@@ -693,19 +693,23 @@ impl Recorder {
         buttons.append(&button);
         content.append(&buttons);
         let import_button = gtk::Button::builder()
-            .label("Import an audio file, or drop one here")
-            .halign(gtk::Align::Center)
-            .css_classes(["flat"])
+            .label("Import an audio file")
+            .tooltip_text("Or drop one on the window")
+            .css_classes(["pill"])
             .build();
-        content.append(&import_button);
         let start_actions_button = gtk::MenuButton::builder()
             .label("Actions")
             .always_show_arrow(true)
-            .halign(gtk::Align::Center)
-            .css_classes(["flat"])
+            .css_classes(["pill"])
             .visible(false)
             .build();
-        content.append(&start_actions_button);
+        let secondary = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .build();
+        secondary.append(&import_button);
+        secondary.append(&start_actions_button);
+        content.append(&secondary);
 
         // Transcribing: the animation fills the whole window.
         let animation = TranscribeAnimation::new();
