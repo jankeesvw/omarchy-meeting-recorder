@@ -15,7 +15,9 @@
 //! edited the transcript or the meeting file, the done page reads them again.
 //!
 //! An action with `auto = true` also runs on its own, as soon as a meeting's
-//! transcript is done (and its chapters, when an agent writes them).
+//! transcript is done (and its chapters, when an agent writes them). One with
+//! `start = true` is also on the start screen, before there is a meeting: it
+//! runs in your home folder, without a folder or `MEETING_*` variables.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -33,6 +35,8 @@ pub struct Action {
     pub command: String,
     /// Runs by itself when a transcript is done, besides being in the menu.
     pub auto: bool,
+    /// Also in the start screen's menu, where it runs without a meeting.
+    pub start: bool,
 }
 
 /// The actions in the config file, in its order. Read every time, so an edit
@@ -47,6 +51,11 @@ pub fn load() -> Vec<Action> {
 /// of the config file.
 pub fn automatic() -> Vec<Action> {
     load().into_iter().filter(|a| a.auto).collect()
+}
+
+/// The actions for the start screen, in the order of the config file.
+pub fn on_start() -> Vec<Action> {
+    load().into_iter().filter(|a| a.start).collect()
 }
 
 /// The `[[action]]` tables of a config file. A line format rather than a full
@@ -71,6 +80,7 @@ fn parse(text: &str) -> Vec<Action> {
                     name: String::new(),
                     command: String::new(),
                     auto: false,
+                    start: false,
                 });
             }
             continue;
@@ -86,6 +96,7 @@ fn parse(text: &str) -> Vec<Action> {
             "name" => action.name = value,
             "command" => action.command = value,
             "auto" => action.auto = value == "true",
+            "start" => action.start = value == "true",
             _ => {}
         }
     }
@@ -157,6 +168,26 @@ pub fn run(action: &Action, dir: &Path, manifest: &Manifest) -> Result<Outcome, 
         .stdin(Stdio::null())
         .output()
         .map_err(|e| e.to_string())?;
+    outcome(&output)
+}
+
+/// Runs a start-screen action: there is no meeting yet, so it gets no folder
+/// and no `MEETING_*` variables, and runs in your home folder. Blocking.
+pub fn run_without_meeting(action: &Action) -> Result<Outcome, String> {
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(&action.command)
+        .arg("meeting-action")
+        .current_dir(gtk::glib::home_dir())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    outcome(&output)
+}
+
+/// What the app shows for a finished command: its last line, with a link in it
+/// behind the Open button, or the reason it failed.
+fn outcome(output: &std::process::Output) -> Result<Outcome, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -291,6 +322,11 @@ command = "~/bin/store-meeting"
 auto = true   # runs on its own when the transcript is done
 
 [[action]]
+name = "Past meetings"
+command = "~/bin/pick-meeting"
+start = true   # also on the start screen, before a meeting
+
+[[action]]
 name = "No command, ignored"
 
 [other]
@@ -303,19 +339,30 @@ name = "not an action"
                     name: "Copy to Obsidian".into(),
                     command: "~/.local/bin/meeting-to-obsidian".into(),
                     auto: false,
+                    start: false,
                 },
                 Action {
                     name: "Publish".into(),
                     command: "publish \"$1\" --secret".into(),
                     auto: false,
+                    start: false,
                 },
                 Action {
                     name: "Store in my notes".into(),
                     command: "~/bin/store-meeting".into(),
                     auto: true,
+                    start: false,
+                },
+                Action {
+                    name: "Past meetings".into(),
+                    command: "~/bin/pick-meeting".into(),
+                    auto: false,
+                    start: true,
                 },
             ]
         );
+        let on_start = parsed_start(config);
+        assert_eq!(on_start, ["Past meetings"]);
         let parsed = parse(config);
         let automatic: Vec<&str> = parsed
             .iter()
@@ -347,6 +394,7 @@ name = "not an action"
             name: "Test".into(),
             command: command.into(),
             auto: false,
+            start: false,
         };
         let saved = run(
             &action("echo busy; echo Saved obsidian://open?file=Weekly"),
@@ -367,6 +415,34 @@ name = "not an action"
         let failed = run(&action("echo nope >&2; exit 3"), &dir, &manifest);
         assert_eq!(failed.err().as_deref(), Some("nope"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn parsed_start(config: &str) -> Vec<String> {
+        parse(config)
+            .into_iter()
+            .filter(|a| a.start)
+            .map(|a| a.name)
+            .collect()
+    }
+
+    #[test]
+    fn a_start_action_runs_without_a_meeting() {
+        let action = |command: &str| Action {
+            name: "Test".into(),
+            command: command.into(),
+            auto: false,
+            start: true,
+        };
+        // No meeting: no folder as $1, no MEETING_* variables, run from home.
+        let bare =
+            run_without_meeting(&action(r#"echo "[$1][${MEETING_DIR-unset}][$(pwd)]""#)).unwrap();
+        let home = gtk::glib::home_dir();
+        assert_eq!(bare.message, format!("[][unset][{}]", home.display()));
+        let opened = run_without_meeting(&action("echo Opened https://example.com/x")).unwrap();
+        assert_eq!(opened.message, "Opened");
+        assert_eq!(opened.url.as_deref(), Some("https://example.com/x"));
+        let failed = run_without_meeting(&action("echo Cancelled >&2; exit 1"));
+        assert_eq!(failed.err().as_deref(), Some("Cancelled"));
     }
 
     #[test]

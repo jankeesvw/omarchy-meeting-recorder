@@ -37,6 +37,19 @@ It runs every time a transcript is done: after a recording, an import, and **Tra
 
 `omarchy-meeting-recorder action` marks the automatic ones in its list.
 
+## On the start screen
+
+An action with `start = true` is also under **Actions** on the start screen, before you record or open a meeting: open a past meeting, import a batch of files, anything that needs no meeting.
+
+```toml
+[[action]]
+name = "Open a past meeting"
+command = "~/bin/pick-meeting"
+start = true
+```
+
+There it runs in your home folder, without a meeting folder or the variables below, and the app shows its last line in the same way. Open a meeting from it with `omarchy-meeting-recorder <meeting folder>`.
+
 ## What your command gets
 
 The command runs through `sh -c` in the meeting folder, so `~`, pipes and `VAR=value` in front all work. The folder is `$1`, and the meeting is described in these variables:
@@ -214,7 +227,7 @@ echo "Published as a secret gist $url"
 
 Point your coding agent at this page and ask it for an action, for instance: *"Write a Meeting Recorder action that mails the summary and the action items to everyone in the meeting."* Everything it needs:
 
-- An action is an entry in `~/.config/omarchy-meeting-recorder/config.toml`: a `[[action]]` table with `name` (the menu label) and `command` (run with `sh -c`). Add to the file, never replace what is there. Add `auto = true` only when the user wants it to run by itself every time a transcript is done.
+- An action is an entry in `~/.config/omarchy-meeting-recorder/config.toml`: a `[[action]]` table with `name` (the menu label) and `command` (run with `sh -c`). Add to the file, never replace what is there. Add `auto = true` only when the user wants it to run by itself every time a transcript is done. Add `start = true` when it needs no meeting and belongs on the start screen too; there it gets no folder and no `MEETING_*` variables.
 - The command runs in the meeting folder, gets it as `$1`, and gets the `MEETING_*` variables in the table above. Read the transcript from `$MEETING_TRANSCRIPT`; the speakers and chapters are in the JSON at `$MEETING_MANIFEST`. stdin is empty. For the audio of the whole meeting, use `audio.ogg` when the folder has one, else mix `mic.ogg` and `computer.ogg` (`ffmpeg -i mic.ogg -i computer.ogg -filter_complex amix=inputs=2:normalize=0 ...`); `$MEETING_AUDIO` alone is only your side with Separate files. Leave the raw tracks in `.tracks` alone, they are not levelled.
 - Print one short line when done: it is shown to the user. Put a link in that line and it goes behind an Open button, out of the text: `Saved obsidian://...`, `Published https://...`. Exit non-zero on failure and write the reason to stderr; its last line is shown.
 - An action may edit `$MEETING_TRANSCRIPT` and `$MEETING_MANIFEST`; the app shows the result right away. Keep the speaker names in both the same, and keep the `**[mm:ss] Name:** text` line format.

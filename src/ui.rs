@@ -463,6 +463,8 @@ struct Recorder {
     /// Shown while paused: throws the recording away, after asking.
     discard_button: gtk::Button,
     import_button: gtk::Button,
+    /// Your actions marked `start = true`, before there is a meeting.
+    start_actions_button: gtk::MenuButton,
     model_banner: adw::Banner,
     model_downloading: Cell<bool>,
     drop_hint: gtk::Label,
@@ -696,6 +698,14 @@ impl Recorder {
             .css_classes(["flat"])
             .build();
         content.append(&import_button);
+        let start_actions_button = gtk::MenuButton::builder()
+            .label("Actions")
+            .always_show_arrow(true)
+            .halign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .visible(false)
+            .build();
+        content.append(&start_actions_button);
 
         // Transcribing: the animation fills the whole window.
         let animation = TranscribeAnimation::new();
@@ -997,6 +1007,9 @@ impl Recorder {
         window.add_action(&find_action);
         let run_action = gio::SimpleAction::new("run-action", Some(glib::VariantTy::INT32));
         window.add_action(&run_action);
+        let run_start_action =
+            gio::SimpleAction::new("run-start-action", Some(glib::VariantTy::INT32));
+        window.add_action(&run_start_action);
         let copy_path_action = gio::SimpleAction::new("copy-path", None);
         window.add_action(&copy_path_action);
         let add_actions_action = gio::SimpleAction::new("add-actions", None);
@@ -1089,6 +1102,7 @@ impl Recorder {
             pause_button,
             discard_button,
             import_button,
+            start_actions_button,
             model_banner,
             model_downloading: Cell::new(false),
             drop_hint,
@@ -1806,6 +1820,24 @@ impl Recorder {
                     r.toast("Path copied to clipboard");
                 });
         }
+        let weak = Rc::downgrade(self);
+        self.start_actions_button.set_create_popup_func(move |_| {
+            if let Some(r) = weak.upgrade() {
+                r.refresh_start_actions();
+            }
+        });
+        if let Some(action) = self.window.lookup_action("run-start-action") {
+            let weak = Rc::downgrade(self);
+            action
+                .downcast::<gio::SimpleAction>()
+                .expect("run-start-action is a SimpleAction")
+                .connect_activate(move |_, parameter| {
+                    let index = parameter.and_then(|p| p.get::<i32>());
+                    if let (Some(r), Some(index)) = (weak.upgrade(), index) {
+                        r.run_start_action(index as usize);
+                    }
+                });
+        }
         if let Some(action) = self.window.lookup_action("run-action") {
             let weak = Rc::downgrade(self);
             action
@@ -1981,6 +2013,44 @@ impl Recorder {
         self.actions_button.set_menu_model(Some(&menu));
     }
 
+    /// The start screen's menu: your actions marked `start = true`.
+    fn refresh_start_actions(&self) {
+        let menu = gio::Menu::new();
+        for (index, action) in crate::actions::on_start().iter().enumerate() {
+            let item = gio::MenuItem::new(Some(&action.name), None);
+            item.set_action_and_target_value(
+                Some("win.run-start-action"),
+                Some(&(index as i32).to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        self.start_actions_button.set_menu_model(Some(&menu));
+    }
+
+    /// Runs a start-screen action off the main thread and says how it went.
+    fn run_start_action(self: &Rc<Self>, index: usize) {
+        let Some(action) = crate::actions::on_start().into_iter().nth(index) else {
+            return;
+        };
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let running = adw::Toast::new(&format!("{}…", action.name));
+            running.set_use_markup(false);
+            running.set_timeout(0);
+            this.toasts.add_toast(running.clone());
+            let (tx, rx) = async_channel::bounded(1);
+            let name = action.name.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(crate::actions::run_without_meeting(&action));
+            });
+            let result = rx.recv().await;
+            running.dismiss();
+            if let Ok(result) = result {
+                this.announce(&name, result);
+            }
+        });
+    }
+
     /// Runs one of your actions on this meeting from the menu.
     fn run_action(self: &Rc<Self>, index: usize) {
         let Some(action) = crate::actions::load().into_iter().nth(index) else {
@@ -2062,6 +2132,12 @@ impl Recorder {
             self.reload_meeting(&dir);
         }
         let Ok(result) = result else { return };
+        self.announce(&name, result);
+    }
+
+    /// Says how an action ended: its last line, with a link behind an Open
+    /// button, or why it failed.
+    fn announce(&self, name: &str, result: Result<crate::actions::Outcome, String>) {
         let toast = match result {
             Ok(outcome) => {
                 let toast = adw::Toast::new(&outcome.message);
@@ -2317,6 +2393,8 @@ impl Recorder {
         let discard = recording && self.paused.get() && !self.starting.get();
         self.show_discard(discard);
         self.import_button.set_visible(state == State::Idle);
+        self.start_actions_button
+            .set_visible(state == State::Idle && !crate::actions::on_start().is_empty());
         self.pause_button
             .set_label(if self.paused.get() { "Resume" } else { "Pause" });
         if recording {
