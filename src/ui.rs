@@ -1824,6 +1824,16 @@ impl Recorder {
                     r.toast("Path copied to clipboard");
                 });
         }
+        // A start action added or removed while the app is open shows up as
+        // soon as the window comes to the front again.
+        let weak = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |window| {
+            if let Some(r) = weak.upgrade()
+                && window.is_active()
+            {
+                r.show_start_actions();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.start_actions_button.set_create_popup_func(move |_| {
             if let Some(r) = weak.upgrade() {
@@ -2029,6 +2039,13 @@ impl Recorder {
             menu.append_item(&item);
         }
         self.start_actions_button.set_menu_model(Some(&menu));
+    }
+
+    /// The start screen's Actions button, there only when it has actions.
+    fn show_start_actions(&self) {
+        self.start_actions_button.set_visible(
+            self.state.get() == State::Idle && !crate::actions::on_start().is_empty(),
+        );
     }
 
     /// Runs a start-screen action off the main thread and says how it went.
@@ -2397,8 +2414,7 @@ impl Recorder {
         let discard = recording && self.paused.get() && !self.starting.get();
         self.show_discard(discard);
         self.import_button.set_visible(state == State::Idle);
-        self.start_actions_button
-            .set_visible(state == State::Idle && !crate::actions::on_start().is_empty());
+        self.show_start_actions();
         self.pause_button
             .set_label(if self.paused.get() { "Resume" } else { "Pause" });
         if recording {
