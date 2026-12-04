@@ -51,6 +51,10 @@ pub const MAX_ANSWER_BYTES: usize = 128 * 1024;
 /// bounds what a runaway agent can put on disk before anything reads it back.
 /// It has to fit the agent's own session file, which holds the whole prompt.
 const FILE_LIMIT_KB: u64 = 2048;
+/// 4 MiB, for agents whose own files under the ulimit pass 1 MiB.
+const LARGER_FILE_LIMIT_KB: u64 = 8192;
+/// What `agent_file_limit_mib` in config.toml may be set to.
+const MAX_CONFIGURED_FILE_LIMIT_MIB: u64 = 1024;
 /// Linux refuses a single argv string over 128 KiB (MAX_ARG_STRLEN); agents
 /// that only take the prompt as an argument cannot go past it.
 const MAX_ARG_BYTES: usize = 120 * 1024;
@@ -297,7 +301,16 @@ fn build(id: &str, prompt: &str, dir: &Path) -> Result<Built, String> {
     ];
     let pi = ["-p", "--no-tools", "--no-session"];
     match id {
-        "claude" => built.args = s(&claude),
+        "claude" => {
+            // Claude Code rewrites its own files under ~/.claude while it
+            // answers. Its plugin directory cache is one: refreshed when it is
+            // more than an hour old, and 3.2 MB on a machine that has used
+            // plugins. Its home cannot move into the throwaway directory the
+            // way Codex's does: it refuses a symlinked .credentials.json, and
+            // a copy would lose a token it refreshes during the run.
+            built.args = s(&claude);
+            built.file_limit_kb = LARGER_FILE_LIMIT_KB;
+        }
         "codex" => {
             // Codex keeps SQLite databases under $CODEX_HOME, and on a machine
             // that has used it they are past the ulimit. A fresh database does
@@ -318,7 +331,7 @@ fn build(id: &str, prompt: &str, dir: &Path) -> Result<Built, String> {
                 link_regular(&source.join(name), &codex_home.join(name));
             }
             built.env.push(("CODEX_HOME", codex_home.into()));
-            built.file_limit_kb = 8192;
+            built.file_limit_kb = LARGER_FILE_LIMIT_KB;
             // Codex prints progress around the answer on stdout, so it writes
             // the answer to a file instead; `-` reads the prompt from stdin.
             built.args = s(&["exec", "--sandbox", "read-only", "--skip-git-repo-check"]);
@@ -349,6 +362,9 @@ fn build(id: &str, prompt: &str, dir: &Path) -> Result<Built, String> {
             built
                 .args
                 .extend(s(if harness == "pi" { &pi } else { &claude }));
+            if harness != "pi" {
+                built.file_limit_kb = LARGER_FILE_LIMIT_KB;
+            }
         }
         "grok" => {
             // Grok logs under $GROK_HOME, and on a machine that has used it that
@@ -407,7 +423,7 @@ fn build(id: &str, prompt: &str, dir: &Path) -> Result<Built, String> {
             built.env.push(("GOOSE_MODE", "chat".into()));
             built.env.push(("GOOSE_TELEMETRY_OFF", "1".into()));
             built.args = s(&["run", "--no-profile", "--no-session", "--quiet", "-i", "-"]);
-            built.file_limit_kb = 8192;
+            built.file_limit_kb = LARGER_FILE_LIMIT_KB;
         }
         other => return Err(refusal(other)),
     }
@@ -452,7 +468,11 @@ pub fn run(agent: &Agent, prompt: &str, text: &str) -> Result<String, String> {
 }
 
 fn run_in(agent: &Agent, prompt: &str, dir: &Path) -> Result<String, String> {
-    let built = build(&agent.id, prompt, dir)?;
+    let mut built = build(&agent.id, prompt, dir)?;
+    let config = std::fs::read_to_string(crate::models::config_file()).unwrap_or_default();
+    if let Some(mib) = configured_file_limit_mib(&config) {
+        built.file_limit_kb = mib * 2048;
+    }
     let (out_path, err_path) = (dir.join("stdout.txt"), dir.join("stderr.txt"));
     let stdout = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
     let stderr = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
@@ -721,6 +741,27 @@ fn kill_group(pid: u32, signal: &str) {
         .status();
 }
 
+/// `agent_file_limit_mib = 16` in config.toml: the agent's file limit in MiB,
+/// for every agent, in place of the one picked for it here. A line format
+/// like the rest of config.toml, not a TOML parser.
+fn configured_file_limit_mib(config: &str) -> Option<u64> {
+    let value = config.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "agent_file_limit_mib")
+            .then(|| value.split('#').next().unwrap_or("").trim().to_owned())
+    })?;
+    match value.parse::<u64>() {
+        Ok(mib) if (1..=MAX_CONFIGURED_FILE_LIMIT_MIB).contains(&mib) => Some(mib),
+        _ => {
+            eprintln!(
+                "{}: agent_file_limit_mib in config.toml should be 1 to {MAX_CONFIGURED_FILE_LIMIT_MIB}, ignored",
+                crate::APP_NAME
+            );
+            None
+        }
+    }
+}
+
 /// A symlink to `src` at `dest`, only when `src` is a regular file and not
 /// itself a symlink.
 fn link_regular(src: &Path, dest: &Path) {
@@ -823,6 +864,27 @@ mod tests {
             ]
         );
         assert!(built.stdin);
+        assert_eq!(built.file_limit_kb, LARGER_FILE_LIMIT_KB);
+    }
+
+    #[test]
+    fn the_file_limit_can_be_set_in_the_config() {
+        assert_eq!(configured_file_limit_mib(""), None);
+        assert_eq!(configured_file_limit_mib("model = \"small\""), None);
+        assert_eq!(
+            configured_file_limit_mib("agent_file_limit_mib = 16  # MiB"),
+            Some(16)
+        );
+        assert_eq!(configured_file_limit_mib("agent_file_limit_mib=4"), Some(4));
+        assert_eq!(configured_file_limit_mib("agent_file_limit_mib = 0"), None);
+        assert_eq!(
+            configured_file_limit_mib("agent_file_limit_mib = big"),
+            None
+        );
+        assert_eq!(
+            configured_file_limit_mib("agent_file_limit_mib = 4096"),
+            None
+        );
     }
 
     #[test]
@@ -861,7 +923,7 @@ mod tests {
                 .iter()
                 .any(|(k, v)| *k == "CODEX_HOME" && *v == dir.join("codex-home").as_os_str())
         );
-        assert_eq!(built.file_limit_kb, 8192);
+        assert_eq!(built.file_limit_kb, LARGER_FILE_LIMIT_KB);
     }
 
     #[test]
@@ -908,7 +970,7 @@ mod tests {
                 .iter()
                 .any(|(k, v)| *k == "GOOSE_MODE" && v == "chat")
         );
-        assert_eq!(built.file_limit_kb, 8192);
+        assert_eq!(built.file_limit_kb, LARGER_FILE_LIMIT_KB);
     }
 
     #[test]
