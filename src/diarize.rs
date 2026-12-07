@@ -89,14 +89,15 @@ fn keep_largest(raw: Vec<(i64, i64, i32)>, n: usize) -> Vec<(i64, i64, i32)> {
 }
 
 /// Gives every cluster with little speech (under 4 seconds, or under 4% of
-/// all speech) to the speaker of the nearest turn from a cluster that stays.
+/// all speech, capped at 10 seconds) to the speaker of the nearest turn from
+/// a cluster that stays.
 fn absorb_small_clusters(raw: Vec<(i64, i64, i32)>) -> Vec<(i64, i64, i32)> {
     let mut spoken = std::collections::HashMap::<i32, i64>::new();
     for (start, end, id) in &raw {
         *spoken.entry(*id).or_default() += end - start;
     }
     let total: i64 = spoken.values().sum();
-    let floor = (total * 4 / 100).max(4000);
+    let floor = (total * 4 / 100).clamp(4_000, 10_000);
     reassign(raw, |id| spoken.get(id).is_some_and(|ms| *ms >= floor))
 }
 
@@ -282,5 +283,18 @@ mod tests {
         assert_eq!(speaker_at(&turns, 6000, 6500), 1);
         assert_eq!(turn_start_near(&turns, 1, 2500), Some(1800));
         assert_eq!(turn_start_near(&turns, 1, 9000), None);
+    }
+
+    #[test]
+    fn quiet_speaker_in_a_long_meeting_is_kept() {
+        // One dominant speaker for 60 minutes, a brief speaker for 15 seconds,
+        // and a 2-second blip that should still be absorbed.
+        let kept = absorb_small_clusters(vec![
+            (0, 3_600_000, 0),
+            (3_601_000, 3_616_000, 1),
+            (3_620_000, 3_622_000, 2),
+        ]);
+        let speakers: Vec<i32> = kept.iter().map(|(_, _, id)| *id).collect();
+        assert_eq!(speakers, vec![0, 1, 1]);
     }
 }
