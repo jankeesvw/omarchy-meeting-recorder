@@ -1,5 +1,5 @@
 //! Transcription backend powered by the local `superwhisper` CLI
-//! (`superwhisper transcribe <file>`).
+//! (`superwhisper transcribe <file>` + `superwhisper read`).
 //!
 //! Reuses the app's dual-track speech regions and speaker diarization so
 //! speaker labels, clickable waveform timestamps, chapters, and live progress
@@ -12,6 +12,9 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use crate::transcribe::{
     Abort, CANCELLED, Event, Events, Region, Segment, Speakers, WHISPER_RATE, emit, sample_to_ms,
@@ -22,8 +25,19 @@ const MAX_CHUNK_SAMPLES: usize = WHISPER_RATE * 30;
 /// Search window around the target split point to find the quietest pause.
 const SPLIT_SEARCH_SAMPLES: usize = WHISPER_RATE * 5;
 const FRAME_SAMPLES: usize = WHISPER_RATE * 30 / 1000;
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// Write mono f32 samples (-1.0..=1.0) as a standard 16-bit PCM WAV file.
 pub(crate) fn write_pcm16_wav(
@@ -123,21 +137,172 @@ fn binary_name() -> String {
         .unwrap_or_else(|| "superwhisper".to_owned())
 }
 
-pub(crate) fn transcribe_wav(bin: &str, wav_path: &Path) -> Result<String, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum StartResponse {
+    AsyncSession(u64),
+    ImmediateText(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReadPoll {
+    Pending,
+    Superseded(u64),
+    Done {
+        text: String,
+        language: Option<String>,
+    },
+}
+
+fn non_empty_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_start_response(stdout: &str) -> Result<StartResponse, String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(StartResponse::ImmediateText(String::new()));
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return Ok(StartResponse::ImmediateText(trimmed.to_owned()));
+    };
+    if val.get("ok").and_then(Value::as_bool) == Some(false) {
+        let detail = non_empty_str(&val, "error").unwrap_or_else(|| trimmed.to_owned());
+        return Err(format!("superwhisper transcribe rejected request: {detail}"));
+    }
+    if let Some(id) = val.get("session_id").and_then(Value::as_u64) {
+        return Ok(StartResponse::AsyncSession(id));
+    }
+    if let Some(err) = non_empty_str(&val, "error") {
+        return Err(format!("superwhisper transcribe failed: {err}"));
+    }
+    Ok(StartResponse::ImmediateText(trimmed.to_owned()))
+}
+
+fn parse_read_response(stdout: &str, expected_session_id: u64) -> Result<ReadPoll, String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(ReadPoll::Pending);
+    }
+    let val: Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("invalid JSON from superwhisper read: {e}"))?;
+    let Some(session_id) = val.get("session_id").and_then(Value::as_u64) else {
+        return Ok(ReadPoll::Pending);
+    };
+    if session_id < expected_session_id {
+        return Ok(ReadPoll::Pending);
+    }
+    if session_id > expected_session_id {
+        return Ok(ReadPoll::Superseded(session_id));
+    }
+    if let Some(err) = non_empty_str(&val, "error") {
+        return Err(format!("superwhisper transcription failed: {err}"));
+    }
+    let text = ["prepared", "vocabulary_corrected", "raw", "text", "inserted_text"]
+        .into_iter()
+        .find_map(|k| non_empty_str(&val, k))
+        .unwrap_or_default();
+    let language = non_empty_str(&val, "language");
+    Ok(ReadPoll::Done { text, language })
+}
+
+fn format_cmd_failure(bin: &str, subcmd: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let detail = match (stderr.is_empty(), stdout.is_empty()) {
+        (false, false) => format!("{stderr} ({stdout})"),
+        (false, true) => stderr,
+        (true, false) => stdout,
+        (true, true) => format!("exited with {}", output.status),
+    };
+    format!("{bin} {subcmd} failed: {detail}")
+}
+
+fn wait_until_idle(bin: &str, abort: &Abort) -> Result<(), String> {
+    let deadline = Instant::now() + IDLE_WAIT_TIMEOUT;
+    loop {
+        if abort.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let Ok(output) = Command::new(bin).arg("status").output() else {
+            return Ok(());
+        };
+        if !output.status.success() {
+            return Ok(());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) else {
+            return Ok(());
+        };
+        match val.get("phase").and_then(Value::as_str) {
+            None | Some("idle") => return Ok(()),
+            Some(phase) => {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "{bin} stayed busy (phase: {phase}) for {}s",
+                        IDLE_WAIT_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }
+    }
+}
+
+pub(crate) fn transcribe_wav(
+    bin: &str,
+    wav_path: &Path,
+    abort: &Abort,
+) -> Result<(String, Option<String>), String> {
+    wait_until_idle(bin, abort)?;
+
     let output = Command::new(bin)
         .arg("transcribe")
         .arg(wav_path)
         .output()
         .map_err(|e| format!("could not run {bin} transcribe: {e}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() {
-            format!("{bin} transcribe exited with {}", output.status)
-        } else {
-            format!("{bin} transcribe failed: {stderr}")
-        });
+        return Err(format_cmd_failure(bin, "transcribe", &output));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let session_id = match parse_start_response(&stdout)? {
+        StartResponse::ImmediateText(text) => return Ok((text, None)),
+        StartResponse::AsyncSession(id) => id,
+    };
+
+    let deadline = Instant::now() + CHUNK_TIMEOUT;
+    loop {
+        if abort.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let read_out = Command::new(bin)
+            .arg("read")
+            .output()
+            .map_err(|e| format!("could not run {bin} read: {e}"))?;
+        if read_out.status.success() {
+            let read_stdout = String::from_utf8_lossy(&read_out.stdout);
+            match parse_read_response(&read_stdout, session_id)? {
+                ReadPoll::Done { text, language } => return Ok((text, language)),
+                ReadPoll::Superseded(other) => {
+                    return Err(format!(
+                        "{bin} session {session_id} was superseded by session {other}"
+                    ));
+                }
+                ReadPoll::Pending => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for {bin} session {session_id} after {}s",
+                CHUNK_TIMEOUT.as_secs()
+            ));
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }
 
 /// Transcribe all speech regions of one track through `superwhisper transcribe`.
@@ -167,6 +332,7 @@ pub(crate) fn side_pass(
     );
 
     let mut segments = Vec::new();
+    let mut detected_language: Option<String> = None;
     let mut done_samples = 0usize;
     let (p0, p1) = progress_range;
 
@@ -179,11 +345,14 @@ pub(crate) fn side_pass(
             continue;
         }
         let slice = &track[chunk.start..end];
-        let wav_path = next_temp_wav();
-        write_pcm16_wav(&wav_path, slice, WHISPER_RATE as u32)?;
-        let res = transcribe_wav(&bin, &wav_path);
-        let _ = std::fs::remove_file(&wav_path);
-        let text = res?;
+        let wav_guard = TempFileGuard(next_temp_wav());
+        write_pcm16_wav(&wav_guard.0, slice, WHISPER_RATE as u32)?;
+        let (text, lang) = transcribe_wav(&bin, &wav_guard.0, abort)?;
+        drop(wav_guard);
+
+        if detected_language.is_none() && lang.is_some() {
+            detected_language = lang;
+        }
 
         done_samples += end - chunk.start;
         let frac = (done_samples as f64 / total_samples as f64).clamp(0.0, 1.0);
@@ -204,7 +373,7 @@ pub(crate) fn side_pass(
         });
     }
 
-    Ok((segments, None))
+    Ok((segments, detected_language))
 }
 
 #[cfg(test)]
@@ -249,5 +418,59 @@ mod tests {
         assert!(parts[0].end >= pause_start && parts[0].end <= pause_start + FRAME_SAMPLES * 2);
         assert_eq!(parts[1].start, parts[0].end);
         assert_eq!(parts[1].end, track.len());
+    }
+
+    #[test]
+    fn parses_async_start_response_and_errors() {
+        assert_eq!(
+            parse_start_response(r#"{"ok":true,"session_id":76}"#).unwrap(),
+            StartResponse::AsyncSession(76)
+        );
+        assert_eq!(
+            parse_start_response("plain transcript").unwrap(),
+            StartResponse::ImmediateText("plain transcript".into())
+        );
+        let err = parse_start_response(r#"{"ok":false,"error":"busy"}"#).unwrap_err();
+        assert!(err.contains("busy"));
+    }
+
+    #[test]
+    fn parses_read_response_prefers_prepared_and_handles_silence_and_errors() {
+        assert_eq!(
+            parse_read_response(r#"{"session_id":75,"prepared":"old"}"#, 76).unwrap(),
+            ReadPoll::Pending
+        );
+        assert_eq!(
+            parse_read_response(r#"{"session_id":78,"prepared":"newer"}"#, 76).unwrap(),
+            ReadPoll::Superseded(78)
+        );
+        assert_eq!(
+            parse_read_response(
+                r#"{"session_id":76,"prepared":"Hello World.","text":"hello world.","language":"en"}"#,
+                76
+            )
+            .unwrap(),
+            ReadPoll::Done {
+                text: "Hello World.".into(),
+                language: Some("en".into()),
+            }
+        );
+        assert_eq!(
+            parse_read_response(
+                r#"{"session_id":77,"raw":"","text":"","warning":"No speech detected"}"#,
+                77
+            )
+            .unwrap(),
+            ReadPoll::Done {
+                text: String::new(),
+                language: None,
+            }
+        );
+        let err = parse_read_response(
+            r#"{"session_id":76,"error":"Cannot read cloud audio"}"#,
+            76,
+        )
+        .unwrap_err();
+        assert!(err.contains("Cannot read cloud audio"));
     }
 }
