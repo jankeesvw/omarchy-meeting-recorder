@@ -16,7 +16,7 @@ install -m755 "target/release/$name" "$dir/$name"
 strip "$dir/$name"
 cp README.md LICENSE "$dir/"
 sed "s/@ARCH@/$arch/" packaging/INSTALL.md > "$dir/INSTALL.md"
-cp "data/$name.desktop" "data/$name.xml" "$dir/data/"
+cp "data/$name.desktop" "data/$name.xml" "data/$name.svg" "$dir/data/"
 cp plugin/manifest.json plugin/Widget.qml "$dir/plugin/"
 cp examples/actions/* "$dir/examples/actions/"
 

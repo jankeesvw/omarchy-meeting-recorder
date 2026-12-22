@@ -23,6 +23,10 @@ package() {
   install -Dm755 "$_name" "$pkgdir/usr/bin/$_name"
   install -Dm644 "data/$_name.desktop" "$pkgdir/usr/share/applications/$_name.desktop"
   install -Dm644 "data/$_name.xml" "$pkgdir/usr/share/mime/packages/$_name.xml"
+  # Not in the 1.9.0 tarball yet.
+  if [[ -f data/$_name.svg ]]; then
+    install -Dm644 "data/$_name.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_name.svg"
+  fi
   # The bar widget, to link into ~/.config/omarchy/plugins (see the install message).
   install -Dm644 plugin/manifest.json "$pkgdir/usr/share/$_name/plugin/manifest.json"
   install -Dm644 plugin/Widget.qml "$pkgdir/usr/share/$_name/plugin/Widget.qml"

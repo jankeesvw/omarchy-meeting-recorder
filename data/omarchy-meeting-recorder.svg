@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Meeting Recorder</title>
+  <desc>A recording seen from the front: a dark panel with two tracks of sound, the microphone above and the computer below, and a playhead across both, each piece with a hard shadow.</desc>
+  <defs>
+    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#8faef6"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(256 256) scale(1.2) translate(-256 -256)">
+    <!-- The panel; one hard shadow, as Omarchy's own app icons. -->
+    <rect x="76" y="100" width="360" height="312" rx="20" fill="#0e0e14" transform="translate(0 8)"/>
+    <rect x="76" y="100" width="360" height="312" rx="20" fill="#1a1b26" stroke="#414868" stroke-width="3"/>
+    <rect x="100" y="253" width="312" height="6" rx="3" fill="#414868"/>
+    <!-- The microphone's track. -->
+    <g fill="url(#main)">
+      <rect x="112" y="156" width="24" height="44" rx="12"/>
+      <rect x="156" y="136" width="24" height="84" rx="12"/>
+      <rect x="200" y="122" width="24" height="112" rx="12"/>
+      <rect x="244" y="146" width="24" height="64" rx="12"/>
+      <rect x="288" y="130" width="24" height="96" rx="12"/>
+      <rect x="376" y="150" width="24" height="56" rx="12"/>
+    </g>
+    <!-- The computer's track. -->
+    <g fill="#c0caf5">
+      <rect x="112" y="290" width="24" height="88" rx="12"/>
+      <rect x="156" y="306" width="24" height="56" rx="12"/>
+      <rect x="200" y="298" width="24" height="72" rx="12"/>
+      <rect x="244" y="278" width="24" height="112" rx="12"/>
+      <rect x="288" y="304" width="24" height="60" rx="12"/>
+      <rect x="376" y="286" width="24" height="96" rx="12"/>
+    </g>
+    <!-- The playhead. -->
+    <rect x="334" y="76" width="20" height="360" rx="10" fill="#0e0e14" transform="translate(0 6)"/>
+    <rect x="334" y="76" width="20" height="360" rx="10" fill="#bb9af7"/>
+  </g>
+</svg>

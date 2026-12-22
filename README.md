@@ -234,6 +234,8 @@ The audio, the transcript and everything else stay on your computer. The only th
 cargo build --release
 ln -s "$PWD/target/release/omarchy-meeting-recorder" ~/.local/bin/omarchy-meeting-recorder
 ln -s "$PWD/data/omarchy-meeting-recorder.desktop" ~/.local/share/applications/
+mkdir -p ~/.local/share/icons/hicolor/scalable/apps
+ln -s "$PWD/data/omarchy-meeting-recorder.svg" ~/.local/share/icons/hicolor/scalable/apps/
 mkdir -p ~/.local/share/mime/packages
 ln -s "$PWD/data/omarchy-meeting-recorder.xml" ~/.local/share/mime/packages/
 update-mime-database ~/.local/share/mime

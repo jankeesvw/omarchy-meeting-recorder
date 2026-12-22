@@ -7,6 +7,7 @@ From this folder:
 ```bash
 install -Dm755 omarchy-meeting-recorder ~/.local/bin/omarchy-meeting-recorder
 install -Dm644 data/omarchy-meeting-recorder.desktop ~/.local/share/applications/omarchy-meeting-recorder.desktop
+install -Dm644 data/omarchy-meeting-recorder.svg ~/.local/share/icons/hicolor/scalable/apps/omarchy-meeting-recorder.svg
 install -Dm644 data/omarchy-meeting-recorder.xml ~/.local/share/mime/packages/omarchy-meeting-recorder.xml
 update-mime-database ~/.local/share/mime
 xdg-mime default omarchy-meeting-recorder.desktop application/x-omarchy-meeting
