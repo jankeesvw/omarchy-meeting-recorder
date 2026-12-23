@@ -138,7 +138,7 @@ pub struct Transcript {
     pub duration_secs: i64,
 }
 
-fn emit(events: &Events, event: Event) {
+pub(crate) fn emit(events: &Events, event: Event) {
     let _ = events.send_blocking(event);
 }
 
@@ -265,7 +265,7 @@ fn ms_to_sample(ms: i64) -> usize {
     ms.max(0) as usize * WHISPER_RATE / 1000
 }
 
-fn sample_to_ms(sample: usize) -> i64 {
+pub(crate) fn sample_to_ms(sample: usize) -> i64 {
     (sample * 1000 / WHISPER_RATE) as i64
 }
 
@@ -322,14 +322,14 @@ fn mix(mic: &[f32], computer: &[f32]) -> Vec<f32> {
 /// speaker, split further when several voices share it), or the voices found
 /// in a single imported file.
 #[derive(Clone)]
-enum Speakers {
+pub(crate) enum Speakers {
     /// Everything on this track is `label`; with turns, `label 1`, `label 2`, ...
     Side(&'static str, Vec<crate::diarize::Turn>),
     Turns(Vec<crate::diarize::Turn>),
 }
 
 impl Speakers {
-    fn speaker(&self, start_ms: i64, end_ms: i64) -> String {
+    pub(crate) fn speaker(&self, start_ms: i64, end_ms: i64) -> String {
         match self {
             Speakers::Side(label, turns) if turns.is_empty() => (*label).to_owned(),
             Speakers::Side(label, turns) => format!(
@@ -369,12 +369,12 @@ impl Speakers {
 
 /// A stretch with sound in it, in samples of the mix.
 #[derive(Debug, Clone, Copy)]
-struct Region {
+pub(crate) struct Region {
     /// Where the region starts, including some padding before the sound.
-    start: usize,
+    pub(crate) start: usize,
     /// Where the sound itself starts.
-    onset: usize,
-    end: usize,
+    pub(crate) onset: usize,
+    pub(crate) end: usize,
 }
 
 const FRAME: usize = WHISPER_RATE * 30 / 1000;
@@ -679,7 +679,12 @@ pub fn transcribe(
         &active_frames(&computer, computer.len().div_ceil(FRAME)),
     );
     let remote = voices(&computer, events, abort)?;
-    let context = load_whisper(events, abort)?;
+    let use_superwhisper = crate::models::is_superwhisper();
+    let context = if use_superwhisper {
+        None
+    } else {
+        Some(load_whisper(events, abort)?)
+    };
 
     let length = |regions: &[Region]| regions.iter().map(|r| r.end - r.start).sum::<usize>();
     let total = (length(&mic_regions) + length(&computer_regions)).max(1) as f64;
@@ -703,17 +708,28 @@ pub fn transcribe(
             continue;
         }
         let share = length(regions) as f64 / total;
-        let (lines, found) = side_pass(
-            &context,
-            track,
-            regions,
-            speakers,
-            &language,
-            (done, done + share),
-            false,
-            events,
-            abort,
-        )?;
+        let (lines, found) = if let Some(context) = context.as_ref() {
+            side_pass(
+                context,
+                track,
+                regions,
+                speakers,
+                &language,
+                (done, done + share),
+                false,
+                events,
+                abort,
+            )?
+        } else {
+            crate::superwhisper::side_pass(
+                track,
+                regions,
+                speakers,
+                (done, done + share),
+                events,
+                abort,
+            )?
+        };
         if language == "auto"
             && let Some(found) = found
         {
@@ -999,18 +1015,22 @@ fn whisper_pass(
     events: &Events,
     abort: &Abort,
 ) -> Result<Transcript, String> {
-    let context = load_whisper(events, abort)?;
-    let (segments, detected) = side_pass(
-        &context,
-        mixed,
-        regions,
-        speakers,
-        language,
-        (0.0, 1.0),
-        true,
-        events,
-        abort,
-    )?;
+    let (segments, detected) = if crate::models::is_superwhisper() {
+        crate::superwhisper::side_pass(mixed, regions, speakers, (0.0, 1.0), events, abort)?
+    } else {
+        let context = load_whisper(events, abort)?;
+        side_pass(
+            &context,
+            mixed,
+            regions,
+            speakers,
+            language,
+            (0.0, 1.0),
+            true,
+            events,
+            abort,
+        )?
+    };
     emit(events, Event::Progress(1.0));
     Ok(Transcript {
         segments,

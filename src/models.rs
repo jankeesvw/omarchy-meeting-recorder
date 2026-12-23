@@ -15,6 +15,12 @@ use whisper_rs::DtwModelPreset;
 use crate::transcribe::{Abort, Events, download, models_dir};
 
 pub const DEFAULT: &str = "large-v3-turbo";
+pub const SUPERWHISPER: &str = "superwhisper";
+
+/// True when the configured backend is the local `superwhisper` CLI instead of whisper.cpp.
+pub fn is_superwhisper() -> bool {
+    configured().eq_ignore_ascii_case(SUPERWHISPER)
+}
 
 /// A fixed revision, so a later change upstream never reaches the app unseen.
 const REPO: &str =
@@ -171,7 +177,7 @@ pub fn find() -> Option<PathBuf> {
 
 /// For the app: the model's name and its size when it still has to be downloaded.
 pub fn missing() -> Option<(String, u32)> {
-    if find().is_some() {
+    if is_superwhisper() || find().is_some() {
         return None;
     }
     let name = configured();

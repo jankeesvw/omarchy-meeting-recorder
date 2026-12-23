@@ -20,6 +20,7 @@ mod trim;
 mod settings;
 mod notes;
 mod theme;
+mod superwhisper;
 mod transcribe;
 mod ui;
 mod webcam;
